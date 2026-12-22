@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   planBatch,
+  planRemainingRoute,
   defaultBatchOptions
 } from '../src/modules/batching.ts';
 
@@ -247,5 +248,90 @@ test('Invalid batching configuration is rejected', () => {
     );
 
   }, /Invalid batching options/);
+
+});
+
+test('Route planning supports one active order', () => {
+
+  const route = planRemainingRoute(
+    rider,
+    [firstOrder]
+  );
+
+  assert.ok(route);
+
+  assert.equal(route.stops.length, 2);
+
+  assert.equal(route.stops[0].kind, 'PICKUP');
+
+  assert.equal(route.stops[1].kind, 'DELIVERY');
+
+});
+
+
+test('Two picked-up orders require delivery stops only', () => {
+
+  const route = planRemainingRoute(
+
+    rider,
+
+    [
+      {
+        ...firstOrder,
+        status: 'PICKED_UP'
+      },
+      {
+        ...secondOrder,
+        status: 'PICKED_UP'
+      }
+    ]
+
+  );
+
+  assert.ok(route);
+
+  assert.equal(route.stops.length, 2);
+
+  assert.ok(
+    route.stops.every(
+      stop => stop.kind === 'DELIVERY'
+    )
+  );
+
+});
+
+
+test('Remaining route is recalculated as rider moves', () => {
+
+  const order: BatchOrder = {
+    ...firstOrder,
+    status: 'PICKED_UP'
+  };
+
+  const original = planRemainingRoute(
+    rider,
+    [order]
+  );
+
+  const closer = planRemainingRoute(
+
+    {
+      lat: 12.9866,
+      lng: 77.5946
+    },
+
+    [order]
+
+  );
+
+  assert.ok(original);
+  assert.ok(closer);
+
+  assert.ok(
+
+    closer.totalDistanceKm <
+    original.totalDistanceKm
+
+  );
 
 });

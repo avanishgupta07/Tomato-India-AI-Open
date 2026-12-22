@@ -391,3 +391,205 @@ export function planBatch(
   return best;
 
 }
+
+export type RemainingRoute = {
+  stops: RouteStop[];
+  totalDistanceKm: number;
+};
+
+
+// =====================================================
+// CALCULATE THE BEST REMAINING DELIVERY ROUTE
+// =====================================================
+
+export function planRemainingRoute(
+
+  rider: Point,
+
+  orders: BatchOrder[],
+
+  options: BatchOptions = defaultBatchOptions
+
+): RemainingRoute | null {
+
+  if (
+    orders.length === 0 ||
+    orders.length > 2
+  ) {
+    return null;
+  }
+
+  // Reject duplicate orders.
+  if (
+    new Set(
+      orders.map(order => order.id)
+    ).size !== orders.length
+  ) {
+    return null;
+  }
+
+  const sortedOrders = [...orders].sort(
+
+    (a, b) => a.id.localeCompare(b.id)
+
+  );
+
+  // Preserve a compatible combined route
+  // whenever possible.
+
+  if (sortedOrders.length === 2) {
+
+    const incoming = sortedOrders.find(
+      order => order.status === 'READY'
+    );
+
+    if (incoming) {
+
+      const existing = sortedOrders.find(
+        order => order.id !== incoming.id
+      )!;
+
+      const batch = planBatch(
+        rider,
+        existing,
+        incoming,
+        options
+      );
+
+      if (batch) {
+
+        return {
+
+          stops: batch.stops,
+
+          totalDistanceKm:
+            batch.totalDistanceKm
+
+        };
+
+      }
+
+    }
+
+  }
+
+  // Recalculate a legal route if the original
+  // batching constraints are no longer satisfied.
+
+  const remaining: Stop[] = [];
+
+  for (const order of sortedOrders) {
+
+    if (order.status === 'READY') {
+
+      remaining.push(
+        pickupStop(order)
+      );
+
+    }
+
+    remaining.push(
+      deliveryStop(order)
+    );
+
+  }
+
+  let best: RemainingRoute | null = null;
+
+  function explore(
+    pending: Stop[],
+    route: Stop[]
+  ) {
+
+    if (pending.length === 0) {
+
+      let current = rider;
+
+      let distance = 0;
+
+      const stops: RouteStop[] = [];
+
+      for (const stop of route) {
+
+        distance += haversine(
+          current,
+          stop.point
+        );
+
+        current = stop.point;
+
+        stops.push({
+
+          ...stop,
+
+          distanceFromStartKm: distance,
+
+          etaMinutes: travelMinutes(
+            distance,
+            options
+          )
+
+        });
+
+      }
+
+      if (
+        !best ||
+        distance < best.totalDistanceKm
+      ) {
+
+        best = {
+
+          stops,
+
+          totalDistanceKm: distance
+
+        };
+
+      }
+
+      return;
+
+    }
+
+    for (let i = 0; i < pending.length; i++) {
+
+      const stop = pending[i];
+
+      // A delivery is illegal while its
+      // pickup remains unfinished.
+
+      if (
+
+        stop.kind === 'DELIVERY' &&
+
+        pending.some(item =>
+          item.orderId === stop.orderId &&
+          item.kind === 'PICKUP'
+        )
+
+      ) {
+
+        continue;
+
+      }
+
+      explore(
+
+        pending.filter(
+          (_, index) => index !== i
+        ),
+
+        [...route, stop]
+
+      );
+
+    }
+
+  }
+
+  explore(remaining, []);
+
+  return best;
+
+}
