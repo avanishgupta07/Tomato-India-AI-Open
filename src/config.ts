@@ -20,6 +20,28 @@ export const config = {
   offlineSeconds: 60,
   retrySeconds: 3,
 
+  // Update -Bonus(Feature)
+  batching: {
+  enabled:
+    process.env.ENABLE_ROUTE_BATCHING === 'true',
+
+  maxPickupDistanceKm: Number(
+    process.env.BATCH_MAX_PICKUP_KM ?? 0.5
+  ),
+
+  maxDetourRatio: Number(
+    process.env.BATCH_MAX_DETOUR_RATIO ?? 0.2
+  ),
+
+  maxExtraEtaMinutes: Number(
+    process.env.BATCH_MAX_EXTRA_ETA_MINUTES ?? 3
+  )
+},
+
+
+
+
+
   // AI provider configuration
   llmProvider: (
     process.env.LLM_PROVIDER ?? 'openai'
@@ -98,4 +120,20 @@ export function validateConfig() {
       'LLM_PROVIDER must be openai, groq or none'
     );
   }
+
+  const batch = config.batching;
+
+if (
+  !Number.isFinite(batch.maxPickupDistanceKm) ||
+  batch.maxPickupDistanceKm <= 0 ||
+
+  !Number.isFinite(batch.maxDetourRatio) ||
+  batch.maxDetourRatio < 0 ||
+  batch.maxDetourRatio > 1 ||
+
+  !Number.isFinite(batch.maxExtraEtaMinutes) ||
+  batch.maxExtraEtaMinutes < 0
+) {
+  throw new Error('Invalid batching configuration');
+}
 }

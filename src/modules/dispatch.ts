@@ -12,13 +12,22 @@ import {
 } from '../infra/db.ts';
 
 import type { Tx } from '../infra/db.ts';
-
+// Bonus Feature Adding 
 import {
   nearby,
   online,
   ping,
-  redis
+  redis,
+  location
 } from '../infra/redis.ts';
+import {
+  planBatch,
+  defaultBatchOptions
+} from './batching.ts';
+
+import type {
+  BatchOrder
+} from './batching.ts';
 
 import { config } from '../config.ts';
 
@@ -48,6 +57,153 @@ import {
 // =====================================================
 
 export async function dispatch(orderId: string) {
+  // Bonus Task 
+  type BatchOrderRow = {
+  id: string;
+  status: string;
+  pickup_lat: number;
+  pickup_lng: number;
+  delivery_lat: number;
+  delivery_lng: number;
+};
+
+function toBatchOrder(
+  order: BatchOrderRow
+): BatchOrder | null {
+
+  if (
+    order.status !== 'READY' &&
+    order.status !== 'PICKED_UP'
+  ) {
+    return null;
+  }
+
+  return {
+
+    id: order.id,
+
+    status: order.status,
+
+    pickup: {
+      lat: Number(order.pickup_lat),
+      lng: Number(order.pickup_lng)
+    },
+
+    delivery: {
+      lat: Number(order.delivery_lat),
+      lng: Number(order.delivery_lng)
+    }
+
+  };
+
+}
+
+
+// =====================================================
+// CHECK ROUTE COMPATIBILITY FOR A SECOND ORDER
+// =====================================================
+
+async function canBatchWithRider(
+  c: Tx,
+  riderId: string,
+  incoming: BatchOrderRow
+): Promise<boolean> {
+
+  // The caller already holds the rider row lock.
+
+  const riderLocation = await location(riderId);
+
+  if (!riderLocation) {
+    return false;
+  }
+
+  // Include both active assignments and valid
+  // pending offers when evaluating commitments.
+
+  const { rows } = await c.query<BatchOrderRow>(
+
+    `SELECT o.id,
+            o.status,
+            o.pickup_lat,
+            o.pickup_lng,
+            o.delivery_lat,
+            o.delivery_lng
+
+     FROM orders o
+
+     JOIN (
+
+       SELECT order_id
+       FROM assignments
+       WHERE rider_id = $1
+         AND released_at IS NULL
+
+       UNION
+
+       SELECT order_id
+       FROM offers
+       WHERE rider_id = $1
+         AND status = 'PENDING'
+         AND expires_at > clock_timestamp()
+
+     ) commitments
+
+     ON commitments.order_id = o.id
+
+     WHERE o.id <> $2
+       AND o.status IN ('READY', 'PICKED_UP')`,
+
+    [riderId, incoming.id]
+
+  );
+
+  // This feature supports exactly two orders
+  // in a combined route.
+
+  if (rows.length !== 1) {
+    return false;
+  }
+
+  const first = toBatchOrder(rows[0]);
+
+  const second = toBatchOrder(incoming);
+
+  if (!first || !second) {
+    return false;
+  }
+
+  const plan = planBatch(
+
+    riderLocation,
+
+    first,
+
+    second,
+
+    {
+      ...defaultBatchOptions,
+
+      maxPickupDistanceKm:
+        config.batching.maxPickupDistanceKm,
+
+      maxDetourRatio:
+        config.batching.maxDetourRatio,
+
+      maxExtraEtaMinutes:
+        config.batching.maxExtraEtaMinutes
+    }
+
+  );
+
+  return plan !== null;
+
+}
+
+
+
+
+
+
 
   // Dispatch only READY orders.
   const order = (
@@ -135,23 +291,65 @@ export async function dispatch(orderId: string) {
 
     for (const riderId of candidates) {
 
-      // Lock the rider and verify remaining capacity.
-      const rider = (
-        await c.query(
-          `SELECT id
-           FROM riders
-           WHERE id = $1
-           AND active_count + reserved_count < capacity
-           FOR UPDATE SKIP LOCKED`,
-          [riderId]
-        )
-      ).rows[0];
+  // Lock the rider and read authoritative
+  // capacity counters.
 
-      if (!rider || !await online(riderId)) {
-        continue;
-      }
+  const rider = (
+    await c.query(
+      `SELECT id,
+              capacity,
+              active_count,
+              reserved_count
+       FROM riders
+       WHERE id = $1
+       AND active_count + reserved_count < capacity
+       FOR UPDATE SKIP LOCKED`,
+      [riderId]
+    )
+  ).rows[0];
 
-      const offerId = randomUUID();
+  if (!rider) {
+    continue;
+  }
+
+  const occupied =
+    Number(rider.active_count) +
+    Number(rider.reserved_count);
+
+  if (
+    config.batching.enabled &&
+    occupied > 0
+  ) {
+
+    // Maximum two commitments when
+    // route-aware batching is enabled.
+
+    if (occupied !== 1) {
+      continue;
+    }
+
+    const compatible = await canBatchWithRider(
+      c,
+      riderId,
+      o
+    );
+
+    if (!compatible) {
+      continue;
+    }
+
+  } else {
+
+    // Standard dispatch for empty riders,
+    // or when batching is disabled.
+
+    if (!await online(riderId)) {
+      continue;
+    }
+
+  }
+
+  const offerId = randomUUID();
 
       // Reserve one capacity slot.
       await c.query(
