@@ -1,4 +1,3 @@
-
 # Tomato Live — Order Dispatch & Live Tracking Backend
 
 Backend implementation for the India AI Open Hackathon Round 2, focused on scalable food delivery dispatch, concurrent rider assignment, live tracking, and grounded AI support.
@@ -37,7 +36,7 @@ The project is backend-focused. Swagger provides an interactive interface for te
 | Redis Pub/Sub | Realtime event notifications |
 | BullMQ | Asynchronous dispatch processing |
 | JWT | Authentication and authorization |
-| OpenAI API | AI support tool selection |
+| Groq / OpenAI-compatible API | Configurable LLM tool selection |
 | SSE | Live order tracking |
 | Docker Compose | Local infrastructure |
 | GitHub Actions | Continuous integration |
@@ -70,9 +69,12 @@ flowchart TD
     PUB --> SSE[SSE Tracking Gateway]
     SSE --> C
 
-    API --> AI[AI Support Tools]
-    AI --> DB
-    AI --> GEO
+    API --> AI[AI Support Intent Router]
+    AI --> LLM[Groq or OpenAI]
+    LLM --> AI
+    AI --> TOOLS[Authorized Read-only Tools]
+    TOOLS --> DB
+    TOOLS --> GEO
 ```
 
 The API and dispatch worker run independently while sharing PostgreSQL and Redis.
@@ -159,13 +161,19 @@ HOST=0.0.0.0
 DATABASE_URL=postgres://tomato:tomato_local@localhost:5432/tomato
 REDIS_URL=redis://localhost:6379
 
-JWT_SECRET=replace-with-a-strong-random-secret
+JWT_SECRET=replace-with-a-secure-random-secret-at-least-32-characters
 
 PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test
 ENABLE_EVAL_ACTORS=true
 
 DISPATCH_RADIUS_KM=10
 
+# AI provider: groq, openai, or none
+LLM_PROVIDER=groq
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-20b
+
+# Optional OpenAI configuration
 OPENAI_API_KEY=
 OPENAI_MODEL=gpt-4o-mini
 ```
@@ -176,7 +184,9 @@ Generate a random JWT secret:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Do not commit actual environment files or OpenAI credentials.
+Do not commit the actual `.env` file, JWT secrets, database credentials or LLM API keys. Only commit `.env.example` with placeholders. The payment secret shown is the mandatory mock evaluation secret, not a production secret.
+
+For live AI support, set `LLM_PROVIDER=groq` and configure a private key from [Groq Console](https://console.groq.com/keys). The default Groq model is `openai/gpt-oss-20b`. Alternatively select `openai` and provide OpenAI credentials, or select `none` to use deterministic tools only. Missing credentials and provider failures fall back to real-data tools. Groq free-tier availability and quotas depend on the account and model.
 
 ### Run With Docker
 
@@ -516,6 +526,14 @@ Request:
 }
 ```
 
+### Provider configuration
+
+The support API uses a configurable, OpenAI-compatible client. `LLM_PROVIDER=groq` selects Groq with `GROQ_API_KEY` and `GROQ_MODEL`; `LLM_PROVIDER=openai` selects OpenAI with `OPENAI_API_KEY` and `OPENAI_MODEL`; `LLM_PROVIDER=none` disables model selection. The application's backward-compatible default is OpenAI when the provider variable is unset.
+
+No order ownership, rider location or order status can be supplied by the model as an authoritative tool argument. The tools are scoped to the already-authorized order.
+
+### Tool execution
+
 The model selects authorized read-only tools:
 
 - get_order_status
@@ -529,6 +547,8 @@ The API identifies its execution mode:
 
 - llm_tool_calling: Successful model-selected tool execution.
 - deterministic_tools: Safe fallback without successful model selection.
+
+The `llm_provider` response field identifies the provider when model-selected tool execution succeeds, and is null in deterministic mode. Both modes execute the necessary tools and produce answers from verified business data. The model serves as an intent router; it does not generate unrestricted final customer-facing text. The provider request times out after 8 seconds, and provider errors or unsupported tool selections trigger the fallback.
 
 The AI endpoint verifies ownership before invoking the model. It cannot retrieve arbitrary customer orders or modify order records.
 
@@ -547,21 +567,24 @@ The unit suite covers 11 scenarios, including idempotency hashing, state transit
 
 ### Integration Tests
 
-Use a fresh isolated PostgreSQL and Redis database. Stop the normal local stack without deleting its volumes.
+Use a fresh isolated PostgreSQL and Redis database. Stop the currently running local stack without deleting its volumes (if it has a custom Compose project name, use `docker compose -p <project-name> down` instead). Ensure the host-side DATABASE_URL and REDIS_URL point to the isolated local services.
 
 ```powershell
 docker compose down
 
-docker compose -p tomato-verify up -d --wait postgres redis
+$verifyProject = "tomato-verify-$(Get-Date -Format yyyyMMddHHmmss)"
+docker compose -p $verifyProject up -d --wait postgres redis
 
+$env:LLM_PROVIDER = "none"
 npm run migrate
 npm run test:integration
 npm run audit
+Remove-Item Env:LLM_PROVIDER
 
-docker compose -p tomato-verify down
+docker compose -p $verifyProject down
 ```
 
-Use a different disposable project name for repeated test runs to avoid leftover test data.
+The timestamped name gives each run independent test volumes. Deterministic mode keeps integration tests independent of external LLM quotas.
 
 The integration suite covers seven scenarios, including:
 
@@ -588,7 +611,13 @@ docker compose up -d --build
 npm run verify:ai
 ```
 
-To require actual OpenAI tool selection, configure the key on the running API service and rebuild it.
+To require genuine LLM tool selection, configure Groq or OpenAI on the running API service, then rebuild and recreate the API container. For example, using the default local Compose project:
+
+```bash
+docker compose up -d --build --force-recreate api
+```
+
+Check /health before running the verification.
 
 PowerShell:
 
@@ -597,6 +626,8 @@ $env:REQUIRE_LLM="true"
 npm run verify:ai
 Remove-Item Env:REQUIRE_LLM
 ```
+
+The strict live-LLM check passed on 22 December 2026: all three tested order states (unpaid, paid awaiting restaurant acceptance, and preparing) returned `llm_tool_calling`, correct statuses and grounded delay classifications. The cross-customer access test also returned HTTP 403. This is a local verification result; repeat it against the deployed URL with `BASE_URL` configured.
 
 ### Database Integrity Audit
 
@@ -623,22 +654,28 @@ npm run audit
 
 Run on a fresh or idle test deployment. Old orders and riders from previous executions can interfere with results.
 
-Evaluation-sized workload targets:
+### Measured local benchmark (22 December 2026)
 
-| Metric | Target |
+The local Docker-based simulation completed the evaluation-sized workload after the runtime dependency security upgrades and before the AI provider migration.
+
+| Metric | Observed result |
 |---|---:|
-| Orders created | 300 |
+| Requested orders | 300 |
 | Moving riders | 100 |
 | Creation window | 120 seconds |
-| Orders delivered | 300 |
-| Double assignments | 0 |
-| Capacity violations | 0 |
+| Orders created / READY / assigned / delivered | 300 / 300 / 300 / 300 |
+| Maximum simultaneous active orders per rider | 2 |
+| Double assignments observed | 0 |
+| Capacity violations observed | 0 |
+| Simulator errors | 0 |
+| P95 READY-request-to-accept latency | 632 ms |
+| Total simulation wall time | 122 seconds |
+| Post-run database integrity audit violations | 0 |
+| Active assignments / pending offers after delivery | 0 / 0 |
 
-The simulator reports actual counts, errors, observed simultaneous active orders and P95 READY-request-to-accept latency.
+The simulator accelerates delivery durations; these are not real-world road travel times. P95 measures the simulated interval from requesting READY status to offer acceptance, not end-to-end delivery. This benchmark is evidence for the local workload, not a claim of production certification or a result from the official evaluator.
 
-Delivery durations are accelerated for testing. These are not real-world road travel times.
-
-Final revised implementation benchmark results should be recorded after executing the above commands.
+The same revision passed TypeScript checking, 11 unit tests, 7 integration tests and the database integrity audit. The production dependency security audit (`npm audit --omit=dev`) reported zero vulnerabilities after the dependency upgrades. Re-run tests after code changes and on the deployed environment.
 
 ## 16. Continuous Integration
 
@@ -653,7 +690,7 @@ GitHub Actions automatically performs:
 
 All integration infrastructure is isolated and disposable.
 
-No real OpenAI API key or production database credentials are required in CI.
+No real Groq/OpenAI API key or production database credentials are required in CI. The deterministic fallback allows automated tests without consuming LLM provider quotas. The strict live-LLM check is a separate local or deployed verification step.
 
 ## 17. Deployment
 
@@ -682,7 +719,7 @@ npm run migrate
 
 Use a pre-deploy migration step where supported, or execute the migration through another authorized environment connected to the deployed database.
 
-Both API and worker must share DATABASE_URL and REDIS_URL. Configure JWT_SECRET, evaluation settings and OpenAI credentials through service environment variables.
+Both API and worker must share DATABASE_URL and REDIS_URL. Configure the required JWT_SECRET and PAYMENT_WEBHOOK_SECRET in both services and enable evaluation hooks on the contest API. Configure the AI provider on the API service: LLM_PROVIDER=groq, GROQ_API_KEY and GROQ_MODEL=openai/gpt-oss-20b (or the equivalent OpenAI configuration). Use private hosting environment variables for credentials. The worker does not require an LLM API key. Use an isolated contest database and do not use the mock webhook secret or public evaluation hooks for production customers.
 
 The web API uses the hosting provider's PORT and binds to 0.0.0.0.
 
@@ -704,7 +741,17 @@ $env:BASE_URL="https://YOUR-DEPLOYED-URL"
 npm run simulate
 ```
 
-Replace the placeholder URL after successful deployment.
+After the simulator, verify live AI support against the same public API if an LLM provider has been configured:
+
+```powershell
+$env:BASE_URL="https://YOUR-DEPLOYED-URL"
+$env:REQUIRE_LLM="true"
+npm run verify:ai
+Remove-Item Env:REQUIRE_LLM
+Remove-Item Env:BASE_URL
+```
+
+Deployment status: public URL verification is pending. Replace the placeholder URL only after deployment and successful smoke tests.
 
 ## 18. Requirements Coverage
 
@@ -716,7 +763,7 @@ Replace the placeholder URL after successful deployment.
 | M4 - Dispatch | BullMQ, reservation, assignment and expiration |
 | M5 - Tracking | SSE, Redis Pub/Sub and approximate ETA |
 | M6 - Payments | HMAC verification, replay protection and payment gate |
-| M7 - AI support | Authorized tool calling and grounded responses |
+| M7 - AI support | Groq/OpenAI tool selection, authorization, grounded responses and deterministic fallback |
 | G1 - Race tests | Automated integration tests |
 | G2 - Simulator | Configurable concurrent order and rider workload |
 | Bonus | Redis-backed rate limiting |
@@ -729,7 +776,8 @@ Multiple simultaneous active orders per rider are supported. Route-optimized bat
 - Distance-based ETA instead of live traffic routing.
 - SSE reconnects provide current state, not historical event replay.
 - Production-level high availability and failure testing remain future work.
-- External model tool selection requires a valid OpenAI API key.
+- External model tool selection requires valid credentials and available quota for the selected Groq or OpenAI provider; the deterministic fallback remains available.
+- Local benchmark results are not production-scale guarantees. Public deployment and end-to-end verification remain pending.
 - Evaluation hooks and the mock payment secret must remain restricted to the contest environment.
 
 ## 20. AI Assistance Disclosure
