@@ -5,6 +5,11 @@ import type { ServerResponse } from 'node:http';
 import { fetchOrder } from './orders.ts';
 
 import type { OrderRow } from './orders.ts';
+import { config } from '../config.ts';
+
+import {
+  getActiveRiderRoute
+} from './rider-route.ts';
 
 import {
   location,
@@ -27,14 +32,88 @@ import { requireId } from '../errors.ts';
 // 1. CREATE CURRENT TRACKING SNAPSHOT
 // =====================================================
 
+// export async function trackingSnapshot(
+//   order: OrderRow
+// ) {
+
+//   // Do not expose live rider location for completed
+//   // or cancelled orders.
+//   const active =
+//     order.rider_id &&
+//     !['CANCELLED', 'DELIVERED'].includes(
+//       order.status
+//     );
+
+//   const riderLocation = active
+
+//     ? await location(order.rider_id!)
+
+//     : null;
+
+//   const estimatedMinutes = eta(
+
+//     order.status,
+
+//     riderLocation,
+
+//     {
+//       lat: order.pickup_lat,
+//       lng: order.pickup_lng
+//     },
+
+//     {
+//       lat: order.delivery_lat,
+//       lng: order.delivery_lng
+//     }
+
+//   );
+
+//   return {
+
+//     order_id: order.id,
+
+//     status: order.status,
+
+//     payment_status: order.payment_status,
+
+//     rider_id: order.rider_id ?? null,
+
+//     rider_location: riderLocation,
+
+//     location: riderLocation,
+
+//     eta_minutes: estimatedMinutes,
+
+//     eta_seconds:
+//       estimatedMinutes === null
+//         ? null
+//         : estimatedMinutes * 60,
+
+//     dispatch_reason: order.dispatch_reason,
+
+//     timestamp: new Date().toISOString()
+
+//   };
+
+// }
+
+
+
+// =====================================================
+// 1. CREATE CURRENT TRACKING SNAPSHOT
+// =====================================================
+
 export async function trackingSnapshot(
   order: OrderRow
 ) {
 
-  // Do not expose live rider location for completed
+  // Do not expose location for completed
   // or cancelled orders.
+
   const active =
+
     order.rider_id &&
+
     !['CANCELLED', 'DELIVERED'].includes(
       order.status
     );
@@ -45,7 +124,12 @@ export async function trackingSnapshot(
 
     : null;
 
-  const estimatedMinutes = eta(
+
+  // ===================================================
+  // STANDARD DISTANCE-BASED ETA
+  // ===================================================
+
+  let estimatedMinutes = eta(
 
     order.status,
 
@@ -62,6 +146,111 @@ export async function trackingSnapshot(
     }
 
   );
+
+  let etaMethod:
+
+    'direct_distance' |
+
+    'batch_route' |
+
+    'unavailable' |
+
+    'delivered' =
+
+      order.status === 'DELIVERED'
+
+        ? 'delivered'
+
+        : estimatedMinutes === null
+
+          ? 'unavailable'
+
+          : 'direct_distance';
+
+  let remainingStops: number | null = null;
+
+  let batchSize: number | null = null;
+
+
+  // ===================================================
+  // ROUTE-AWARE ETA FOR BATCHED ORDERS
+  // ===================================================
+
+  if (
+
+    config.batching.enabled &&
+
+    order.rider_id &&
+
+    riderLocation &&
+
+    ['READY', 'PICKED_UP'].includes(
+      order.status
+    )
+
+  ) {
+
+    const result = await getActiveRiderRoute(
+
+      order.rider_id,
+
+      riderLocation
+
+    );
+
+    if (
+
+      result.activeOrderCount === 2 &&
+
+      result.route
+
+    ) {
+
+      // Find only the current customer's
+      // delivery stop.
+
+      const deliveryIndex =
+        result.route.stops.findIndex(
+
+          stop =>
+
+            stop.orderId === order.id &&
+
+            stop.kind === 'DELIVERY'
+
+        );
+
+      if (deliveryIndex !== -1) {
+
+        const deliveryStop =
+          result.route.stops[deliveryIndex];
+
+        estimatedMinutes = Math.max(
+
+          1,
+
+          Math.ceil(deliveryStop.etaMinutes)
+
+        );
+
+        etaMethod = 'batch_route';
+
+        remainingStops =
+          deliveryIndex + 1;
+
+        batchSize =
+          result.activeOrderCount;
+
+      }
+
+    }
+
+  }
+
+
+  // ===================================================
+  // CUSTOMER-SAFE TRACKING RESPONSE
+  // ===================================================
 
   return {
 
@@ -80,9 +269,18 @@ export async function trackingSnapshot(
     eta_minutes: estimatedMinutes,
 
     eta_seconds:
+
       estimatedMinutes === null
+
         ? null
+
         : estimatedMinutes * 60,
+
+    eta_method: etaMethod,
+
+    batch_size: batchSize,
+
+    remaining_stops: remainingStops,
 
     dispatch_reason: order.dispatch_reason,
 
@@ -91,7 +289,6 @@ export async function trackingSnapshot(
   };
 
 }
-
 
 // =====================================================
 // 2. CONNECTED SSE CLIENT MODEL
