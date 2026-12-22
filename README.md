@@ -936,7 +936,7 @@ AI assistance was used during implementation, code review, testing design and do
 
 ## Author
 
-Avanish Gupta
+Avanish Kumar Gupta
 
 GitHub: https://github.com/avanishgupta07
 
