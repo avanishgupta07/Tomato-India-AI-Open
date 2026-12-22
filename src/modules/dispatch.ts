@@ -10,6 +10,9 @@ import {
   pool,
   event
 } from '../infra/db.ts';
+import {
+  getActiveRiderRoute
+} from './rider-route.ts';
 
 import type { Tx } from '../infra/db.ts';
 // Bonus Feature Adding 
@@ -763,6 +766,136 @@ export async function registerRiders(
 
     return id;
   };
+
+  // =====================================================
+// GET RECOMMENDED RIDER DELIVERY ROUTE
+// =====================================================
+
+app.get('/api/riders/:id/route', {
+
+  preHandler: authenticate,
+
+  schema: {
+
+    tags: ['Riders'],
+
+    security: bearer,
+
+    params: idParam,
+
+    description:
+      'Recommended remaining pickup and delivery route'
+
+  }
+
+}, async req => {
+
+  const riderId = own(req);
+
+  if (
+
+    req.user.role === 'admin' &&
+
+    !(await pool.query(
+
+      'SELECT 1 FROM riders WHERE id = $1',
+
+      [riderId]
+
+    )).rowCount
+
+  ) {
+
+    fail(
+      404,
+      'RIDER_NOT_FOUND',
+      'Rider not found'
+    );
+
+  }
+
+  const current = await location(riderId);
+
+  if (!current) {
+
+    return {
+
+      rider_id: riderId,
+
+      online: false,
+
+      active_order_count: null,
+
+      stops: [],
+
+      total_distance_km: null,
+
+      reason: 'RIDER_OFFLINE'
+
+    };
+
+  }
+
+  const result = await getActiveRiderRoute(
+
+    riderId,
+
+    current
+
+  );
+
+  return {
+
+    rider_id: riderId,
+
+    online: true,
+
+    active_order_count:
+      result.activeOrderCount,
+
+    stops: result.route?.stops.map(stop => ({
+
+      order_id: stop.orderId,
+
+      type: stop.kind,
+
+      location: stop.point,
+
+      distance_from_start_km:
+        Number(
+          stop.distanceFromStartKm.toFixed(3)
+        ),
+
+      eta_minutes:
+        Math.ceil(stop.etaMinutes)
+
+    })) ?? [],
+
+    total_distance_km:
+
+      result.route
+
+        ? Number(
+            result.route.totalDistanceKm.toFixed(3)
+          )
+
+        : null,
+
+    reason:
+
+      result.activeOrderCount === 0
+
+        ? 'NO_ACTIVE_ORDERS'
+
+        : !result.route
+
+          ? 'ROUTE_CAPACITY_NOT_SUPPORTED'
+
+          : null
+
+  };
+
+});
 
 
   // Location ingestion
