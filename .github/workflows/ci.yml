@@ -1,0 +1,120 @@
+name: Tomato Live Backend CI
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  test:
+
+    name: Backend Verification
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 10
+
+    # PostgreSQL and Redis are created specifically
+    # for this workflow execution.
+    services:
+
+      postgres:
+
+        image: postgres:16
+
+        env:
+          POSTGRES_USER: tomato
+          POSTGRES_PASSWORD: tomato_local
+          POSTGRES_DB: tomato
+
+        ports:
+          - 5432:5432
+
+        options: >-
+          --health-cmd "pg_isready -U tomato -d tomato"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+
+      redis:
+
+        image: redis:7.4
+
+        ports:
+          - 6379:6379
+
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+
+
+    # Disposable CI-only configuration.
+    # Never use real production credentials here.
+    env:
+
+      NODE_ENV: test
+
+      DATABASE_URL: postgres://tomato:tomato_local@localhost:5432/tomato
+
+      REDIS_URL: redis://localhost:6379
+
+      JWT_SECRET: ci-only-not-a-production-secret-32-chars
+
+      PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+
+      ENABLE_EVAL_ACTORS: 'true'
+
+      DISPATCH_RADIUS_KM: '10'
+
+      OPENAI_API_KEY: ''
+
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript verification
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Initialize database schema
+        id: migrate
+        run: npm run migrate
+
+      - name: Run integration and concurrency tests
+        run: npm run test:integration
+
+      - name: Verify database integrity
+        if: ${{ always() && steps.migrate.outcome == 'success' }}
+        run: npm run audit
