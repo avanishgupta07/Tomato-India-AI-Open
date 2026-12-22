@@ -1,13 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 
-import { config } from '../config.ts';
-
+import { getLlmConfig } from '../config.ts';
 import { pool } from '../infra/db.ts';
-
 import { fetchOrder } from './orders.ts';
-
 import { trackingSnapshot } from './tracking.ts';
-
 import { classify } from './support-reason.ts';
 
 import {
@@ -28,15 +24,24 @@ type Snapshot = Awaited<
 >;
 
 type SupportRequest = {
-
   order_id?: string;
-
   orderId?: string;
-
   question?: string;
-
   message?: string;
+};
 
+type ModelResponse = {
+  choices?: {
+    message?: {
+      tool_calls?: {
+        type?: string;
+        function?: {
+          name?: string;
+          arguments?: string;
+        };
+      }[];
+    };
+  }[];
 };
 
 
@@ -53,17 +58,13 @@ export async function registerSupport(
     preHandler: authenticate,
 
     schema: {
-
       tags: ['Support'],
-
       security: bearer,
 
       body: {
-
         type: 'object',
 
         properties: {
-
           order_id: {
             type: 'string'
           },
@@ -83,13 +84,10 @@ export async function registerSupport(
             minLength: 1,
             maxLength: 1000
           }
-
         },
 
         additionalProperties: false
-
       }
-
     }
 
   }, async req => {
@@ -100,15 +98,10 @@ export async function registerSupport(
 // =====================================================
 
     const p = principal(
-
       req,
-
       'customer',
-
       'restaurant',
-
       'admin'
-
     );
 
     const body = req.body as SupportRequest;
@@ -120,54 +113,44 @@ export async function registerSupport(
       typeof question !== 'string' ||
       !question.trim()
     ) {
-
       fail(
         400,
         'QUESTION_REQUIRED',
         'Provide question or message'
       );
-
     }
 
     let id = body.order_id ?? body.orderId;
 
+    // Find the customer's latest order if no ID
+    // has been provided.
 
-    // If no ID is provided, find the customer's
-    // most recent order.
     if (!id && p.role === 'customer') {
 
       id = (
-
         await pool.query(
-
           `SELECT id
            FROM orders
            WHERE customer_id = $1
            ORDER BY created_at DESC
            LIMIT 1`,
-
           [p.sub]
-
         )
-
       ).rows[0]?.id;
 
     }
 
     if (!id) {
-
       fail(
         404,
         'ORDER_NOT_FOUND',
         'Specify an accessible order'
       );
-
     }
 
     const orderId = requireId(id);
 
-
-    // Verify ownership before contacting the model.
+    // Verify ownership before contacting the AI.
     let order = await fetchOrder(orderId, p);
 
 
@@ -180,13 +163,15 @@ export async function registerSupport(
     let reason:
       ReturnType<typeof classify> | undefined;
 
+    // Reuse one consistent tracking snapshot
+    // within the request.
 
-    // Reuse one tracking snapshot within this request.
     async function getSnapshot(): Promise<Snapshot> {
 
       if (!snap) {
 
-        // Refresh order data after the model's response.
+        // Fetch fresh data after model selection.
+
         order = await fetchOrder(orderId, p);
 
         snap = await trackingSnapshot(order);
@@ -194,15 +179,12 @@ export async function registerSupport(
       }
 
       return snap;
-
     }
 
     const tools = {
 
       get_order_status: async () => {
-
         return getSnapshot();
-
       },
 
       classify_delay_reason: async () => {
@@ -219,14 +201,13 @@ export async function registerSupport(
 
     const calls: ToolName[] = [];
 
+    // Only record successfully executed tools.
+    // Duplicate tool execution is prevented.
 
-    // Record a tool only after successful execution.
     async function execute(name: ToolName) {
 
       if (calls.includes(name)) {
-
         return;
-
       }
 
       if (name === 'get_order_status') {
@@ -246,42 +227,41 @@ export async function registerSupport(
 
 
 // =====================================================
-// 4. OPENAI FUNCTION CALLING
+// 4. PROVIDER-INDEPENDENT LLM TOOL CALLING
 // =====================================================
 
-    let mode = 'deterministic_tools';
+    let mode:
+      'deterministic_tools' |
+      'llm_tool_calling' = 'deterministic_tools';
 
-    if (config.openaiKey) {
+    const llm = getLlmConfig();
+
+    if (llm) {
 
       try {
 
         const response = await fetch(
 
-          'https://api.openai.com/v1/chat/completions',
+          llm.endpoint,
 
           {
 
             method: 'POST',
 
             headers: {
-
-              Authorization:
-                'Bearer ' + config.openaiKey,
-
+              Authorization: 'Bearer ' + llm.apiKey,
               'Content-Type': 'application/json'
-
             },
 
             signal: AbortSignal.timeout(8000),
 
             body: JSON.stringify({
 
-              model: config.model,
+              model: llm.model,
 
               messages: [
 
                 {
-
                   role: 'system',
 
                   content:
@@ -289,17 +269,14 @@ export async function registerSupport(
                     'You are a food delivery support ' +
                     'intent router. Select the appropriate ' +
                     'read-only tools for the question. ' +
-                    'Never guess order status or location. ' +
+                    'Never guess order status, ETA or location. ' +
+                    'Use only the provided tools. ' +
                     'Tools are scoped to the authenticated order.'
-
                 },
 
                 {
-
                   role: 'user',
-
                   content: question
-
                 }
 
               ],
@@ -323,20 +300,21 @@ export async function registerSupport(
                         'authorized order data',
 
                   parameters: {
-
                     type: 'object',
-
                     properties: {},
-
                     additionalProperties: false
-
                   }
 
                 }
 
               })),
 
-              tool_choice: 'required'
+              tool_choice: 'required',
+
+              // GPT-OSS supports tool calling, but
+              // not parallel function calling.
+
+              parallel_tool_calls: false
 
             })
 
@@ -345,26 +323,52 @@ export async function registerSupport(
         );
 
 
+// =====================================================
+// 5. HANDLE AI PROVIDER ERRORS
+// =====================================================
+
         if (!response.ok) {
 
+          const errorBody = await response.json()
+            .catch(() => null) as {
+              error?: {
+                code?: unknown;
+              };
+            } | null;
+
+          const rawCode = errorBody?.error?.code;
+
+          const errorCode =
+
+            typeof rawCode === 'string' &&
+            /^[a-z0-9_-]{1,80}$/i.test(rawCode)
+
+              ? rawCode
+
+              : 'UNKNOWN';
+
           throw new Error(
-            'Model HTTP ' + response.status
+            'Model HTTP ' +
+            response.status +
+            ' (' + errorCode + ')'
           );
 
         }
 
-        const result = await response.json() as any;
+        const result =
+          await response.json() as ModelResponse;
 
         const toolCalls =
-
-          result.choices?.[0]
-            ?.message?.tool_calls;
+          result.choices?.[0]?.message?.tool_calls;
 
         if (Array.isArray(toolCalls)) {
 
           for (const call of toolCalls.slice(0, 2)) {
 
             const name = call.function?.name;
+
+            // Only execute explicitly permitted tools.
+            // Model-supplied arguments are not trusted.
 
             if (
 
@@ -384,12 +388,24 @@ export async function registerSupport(
 
         }
 
+        if (mode !== 'llm_tool_calling') {
+
+          throw new Error(
+            'Model returned no supported tool call'
+          );
+
+        }
+
       } catch (error) {
 
         app.log.warn(
 
           {
-            message: (error as Error).message
+            provider: llm.provider,
+
+            message: error instanceof Error
+              ? error.message
+              : 'Unknown LLM error'
           },
 
           'AI intent router unavailable; ' +
@@ -403,8 +419,11 @@ export async function registerSupport(
 
 
 // =====================================================
-// 5. DETERMINISTIC FALLBACK
+// 6. DETERMINISTIC FALLBACK
 // =====================================================
+
+    // Ensure that both real-data tools have executed,
+    // regardless of the AI provider's selection.
 
     await execute('get_order_status');
 
@@ -417,7 +436,7 @@ export async function registerSupport(
 
 
 // =====================================================
-// 6. GENERATE GROUNDED CUSTOMER ANSWER
+// 7. GENERATE GROUNDED CUSTOMER ANSWER
 // =====================================================
 
     let answer: string;
@@ -463,7 +482,7 @@ export async function registerSupport(
 
 
 // =====================================================
-// 7. RETURN FINAL API RESPONSE
+// 8. RETURN FINAL API RESPONSE
 // =====================================================
 
     return {
@@ -484,7 +503,15 @@ export async function registerSupport(
 
       tools_used: calls,
 
-      mode
+      mode,
+
+      llm_provider:
+
+        mode === 'llm_tool_calling'
+
+          ? llm?.provider ?? null
+
+          : null
 
     };
 
