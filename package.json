@@ -17,7 +17,8 @@
     "simulate": "node --env-file-if-exists=.env scripts/simulator.ts",
     "typecheck": "tsc --noEmit",
     "audit": "node --env-file-if-exists=.env scripts/audit.ts",
-    "verify:ai": "node --env-file-if-exists=.env scripts/verify-ai.ts"
+    "verify:ai": "node --env-file-if-exists=.env scripts/verify-ai.ts",
+    "verify:batching": "node --env-file-if-exists=.env scripts/verify-batching.ts"
   },
   "dependencies": {
     "@fastify/jwt": "10.2.9",
