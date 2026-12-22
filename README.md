@@ -1,28 +1,25 @@
 # Tomato Live — Order Dispatch & Live Tracking Backend
 
-Backend implementation for the India AI Open Hackathon Round 2, focused on scalable food delivery dispatch, concurrent rider assignment, live tracking, and grounded AI support.
+India AI Open Hackathon — Final Round / Stage 2 · Software Engineer (Backend)
+
+**Live API:** [tomato-live-5ctd.onrender.com](https://tomato-live-5ctd.onrender.com) · **[Swagger UI](https://tomato-live-5ctd.onrender.com/docs)** · **[Health](https://tomato-live-5ctd.onrender.com/health)** · **[Repository](https://github.com/avanishgupta07/Tomato-India-AI-Open)**
+
+> **Verification status (23 December 2026):** The core backend was deployed publicly and passed the 300-order / 100-rider simulator and live LLM verification. Route-aware batching and surge-aware dispatch were added on the feature branch and tested locally. Enable the feature flags and repeat the public verification after deploying that revision. Benchmarks below are measured development results, not official hackathon scores.
 
 ## 1. Project Overview
 
-Tomato Live is an event-driven backend designed to handle food delivery operations while maintaining consistency under concurrent requests.
+Tomato Live is an event-driven food delivery backend for the challenge of handling 50,000 orders per day in one city. Its design separates order processing from dispatch, keeps rider locations in Redis, and enforces assignment and capacity invariants in PostgreSQL.
 
-The system supports:
+- JWT authentication for customers, restaurants, riders and admins.
+- Idempotent order creation, payment-gated lifecycle and signed mock payment webhooks.
+- Queue-driven nearest-rider dispatch with 30-second offers, retries and offline detection.
+- Atomic capacity reservation and safe concurrent offer acceptance.
+- Live SSE tracking with location, status and dynamic ETA.
+- Grounded AI support with real-data tool execution and delay classification.
+- Bonus: route-aware batching of two compatible orders, surge-aware search and Redis-backed rate limiting.
+- Automated unit and integration tests, a load simulator, integrity audit and verification scripts.
 
-- JWT-based authentication and role-based authorization.
-- Idempotent order creation.
-- Validated order lifecycle transitions.
-- Signed payment webhook processing.
-- Real-time rider location ingestion.
-- Asynchronous nearest-rider dispatch.
-- Rider capacity management.
-- Automatic offer expiration and reassignment.
-- Server-Sent Events (SSE) tracking.
-- Dynamic delivery ETA estimation.
-- Grounded AI customer support using tool calling.
-- Redis-backed rate limiting.
-- Automated tests and continuous integration.
-
-The project is backend-focused. Swagger provides an interactive interface for testing APIs.
+The backend exposes the evaluator's required API contract without requiring a frontend. Swagger UI is the interactive API documentation.
 
 ## 2. Technology Stack
 
@@ -77,7 +74,7 @@ flowchart TD
     TOOLS --> GEO
 ```
 
-The API and dispatch worker run independently while sharing PostgreSQL and Redis.
+The API and dispatch worker are separate logical modules sharing PostgreSQL and Redis. Docker Compose runs them as separate processes locally; the combined runtime runs both in a single Render web service. Batching and surge policies affect candidate selection inside the asynchronous dispatch worker, not the HTTP status handler.
 
 Order assignment never runs inside the READY status HTTP request. The request commits the order transition and durable outbox event. The background worker handles rider selection, offers, retries and expiration.
 
@@ -85,15 +82,18 @@ Order assignment never runs inside the READY status HTTP request. The request co
 
 ```text
 tomato-live/
-├── .github/workflows/
-│   └── ci.yml
+├── .github/workflows/           # CI
 ├── migrations/
+│   ├── 001_initial.sql
+│   ├── 002_outbox_indexes.sql
+│   └── 003_surge_pickup_index.sql
 ├── scripts/
 │   ├── admin.ts
 │   ├── migrate.ts
 │   ├── simulator.ts
 │   ├── audit.ts
-│   └── verify-ai.ts
+│   ├── verify-ai.ts
+│   └── verify-batching.ts
 ├── src/
 │   ├── infra/
 │   │   ├── db.ts
@@ -103,6 +103,10 @@ tomato-live/
 │   │   ├── orders.ts
 │   │   ├── payments.ts
 │   │   ├── dispatch.ts
+│   │   ├── batching.ts
+│   │   ├── rider-route.ts
+│   │   ├── surge.ts
+│   │   ├── surge-store.ts
 │   │   ├── tracking.ts
 │   │   ├── support.ts
 │   │   └── support-reason.ts
@@ -113,17 +117,24 @@ tomato-live/
 │   ├── domain.ts
 │   ├── errors.ts
 │   ├── server.ts
-│   └── worker.ts
+│   ├── worker.ts
+│   └── combined.ts
 ├── tests/
 │   ├── unit.test.ts
-│   └── integration.test.ts
+│   ├── integration.test.ts
+│   ├── batching.test.ts
+│   ├── surge.test.ts
+│   └── surge.integration.test.ts
 ├── docs/
 ├── Dockerfile
 ├── compose.yaml
 ├── .env.example
 ├── package.json
+├── package-lock.json
 └── README.md
 ```
+
+Entry points: `server.ts` starts the HTTP API, `worker.ts` starts background processing, and `combined.ts` starts both for a single-deployable service.
 
 ## 5. Local Installation
 
@@ -168,6 +179,18 @@ ENABLE_EVAL_ACTORS=true
 
 DISPATCH_RADIUS_KM=10
 
+# Optional dispatch policies (enable to exercise bonuses)
+ENABLE_ROUTE_BATCHING=true
+BATCH_MAX_PICKUP_KM=0.5
+BATCH_MAX_DETOUR_RATIO=0.2
+BATCH_MAX_EXTRA_ETA_MINUTES=3
+
+ENABLE_SURGE_DISPATCH=true
+SURGE_BASE_RADIUS_KM=3
+SURGE_HIGH_RATIO=1
+SURGE_CRITICAL_RATIO=2
+SURGE_URGENT_AFTER_SECONDS=30
+
 # AI provider: groq, openai, or none
 LLM_PROVIDER=groq
 GROQ_API_KEY=
@@ -188,6 +211,8 @@ Do not commit the actual `.env` file, JWT secrets, database credentials or LLM A
 
 For live AI support, set `LLM_PROVIDER=groq` and configure a private key from [Groq Console](https://console.groq.com/keys). The default Groq model is `openai/gpt-oss-20b`. Alternatively select `openai` and provide OpenAI credentials, or select `none` to use deterministic tools only. Missing credentials and provider failures fall back to real-data tools. Groq free-tier availability and quotas depend on the account and model.
 
+Both bonus policies default to disabled when their feature flags are absent. Set them to `true` as above to test the complete bonus implementation. Set them to `false` to run the baseline dispatch policy. The required evaluation hooks and mock webhook secret must be enabled on the hackathon deployment.
+
 ### Run With Docker
 
 ```bash
@@ -196,6 +221,18 @@ docker compose ps
 ```
 
 Docker Compose starts PostgreSQL, Redis, the migration service, the API service and the dispatch worker.
+
+Alternatively, run only the infrastructure with Docker, then start the combined runtime locally:
+
+```powershell
+docker compose up -d --wait postgres redis
+npm run migrate
+if ($LASTEXITCODE -eq 0) {
+  node --env-file-if-exists=.env src/combined.ts
+}
+```
+
+Use one runtime approach at a time: do not run the combined process on the same port as the Compose API. If a custom Compose project is already using ports 5432 or 6379, stop that project or use isolated host port mappings.
 
 Local endpoints:
 
@@ -219,6 +256,7 @@ Local endpoints:
 | POST | /api/riders/:id/location | Update rider location |
 | GET | /api/riders/:id/offers | Retrieve rider offers |
 | POST | /api/riders/:id/offers/:offerId/accept | Accept offer |
+| GET | /api/riders/:id/route | Authorized rider route recommendation (bonus) |
 | GET | /api/orders/:id/track | SSE tracking stream |
 | POST | /api/support/ask | AI customer support |
 | GET | /health | Backend dependency health |
@@ -271,7 +309,17 @@ Content-Type: application/json
 }
 ```
 
-Returns riders, restaurants and customers with their IDs and JWT tokens. Rider objects also contain capacity.
+Response shape:
+
+```json
+{
+  "riders": [{"id":"RIDER_UUID","token":"RIDER_JWT","capacity":2}],
+  "restaurants": [{"id":"RESTAURANT_UUID","token":"RESTAURANT_JWT"}],
+  "customers": [{"id":"CUSTOMER_UUID","token":"CUSTOMER_JWT"}]
+}
+```
+
+This example shows one entry per role for readability; the endpoint returns the requested number of actors. Riders are initially placed near the supplied coordinates, then should send their own location pings.
 
 ### Create an Order
 
@@ -370,7 +418,7 @@ The implementation uses:
 - A partial unique index allowing only one pending offer per order.
 - Idempotent offer acceptance.
 
-Concurrent dispatch attempts cannot create two valid permanent assignments for the same order.
+Concurrent dispatch attempts cannot create two valid permanent assignments for the same order. The lock order is **order row → rider row**. Candidate selection uses `FOR UPDATE SKIP LOCKED` to avoid waiting for a busy candidate when other riders are available; the database, not Redis, is authoritative for capacity.
 
 ### Rider Capacity Management
 
@@ -408,6 +456,43 @@ A periodic recovery scan recreates missing dispatch or expiration work.
 
 The system does not claim exactly-once job delivery. It prevents duplicate business side effects.
 
+### Bonus A — Route-aware batching
+
+When `ENABLE_ROUTE_BATCHING=true`, dispatch can give a second compatible order to a rider with one committed slot (active assignment or unexpired pending offer). Compatibility is checked while holding the rider lock before reserving another slot. A rider with no existing commitments uses normal nearest-rider dispatch.
+
+The planner evaluates pickup/delivery sequences with pickup-before-delivery precedence, considers the current rider position and the other order's status, and rejects inefficient combinations.
+
+Default compatibility thresholds:
+
+| Constraint | Default |
+|---|---:|
+| Maximum commitments in a batch | 2 |
+| Pickup proximity when both orders are READY | 0.5 km |
+| Additional route detour ratio | 20% |
+| Maximum additional estimated delay per order | 3 minutes |
+
+The planner compares combined travel with independent routes, using approximate distances. It can skip incompatible occupied riders and continue down the candidate list. Once picked up, an order does not require another pickup stop. Remaining routes are recomputed as the rider moves or completes an order.
+
+This feature is more than a capacity-two counter: route compatibility must pass before the second reservation. The route is a recommendation, not an enforced navigation itinerary; it does not change the required order status contract.
+
+### Bonus B — Surge-aware dispatch
+
+When `ENABLE_SURGE_DISPATCH=true`, the worker estimates local dispatch demand (waiting READY orders without an assignment or pending offer) and available supply (online nearby rider capacity). The demand-to-supply ratio selects a preferred search radius and affects retry timing.
+
+| Condition | Preferred search radius (default configuration) |
+|---|---:|
+| Normal | 3 km |
+| High demand (ratio ≥ 1) | 4.5 km |
+| Critical demand (ratio ≥ 2), no available capacity with demand, or order waiting ≥ 30 s | 10 km |
+
+If the preferred area cannot supply an eligible rider, the same dispatch attempt can search the full configured radius. Retry timing adapts to supply; a shortage does not cause a tight infinite polling loop. The partial READY-order pickup index supports the local demand lookup. Existing capacity checks, offer expiry and assignment uniqueness remain authoritative.
+
+Demand estimates are snapshots, not transactional reservations. The feature changes dispatch strategy, not customer prices, and does not guarantee a real-time traffic-optimal assignment.
+
+### Bonus C — Rate limiting
+
+Redis-backed request rate limiting protects the API, with tighter limits on authentication and evaluation actor creation. The evaluation configuration allows the simulator's higher request volume.
+
 ## 10. Rider Location Management
 
 Redis GEO stores the latest rider coordinates.
@@ -423,7 +508,7 @@ Location and last-seen updates are grouped atomically.
 
 Redis provides distance-ranked candidates. PostgreSQL makes the authoritative assignment and capacity decision.
 
-Normal location pings do not create individual PostgreSQL location records.
+Normal location pings do not create individual PostgreSQL location records. Redis stores one latest position and one freshness score per rider. Nearby queries can use a configurable radius bounded by the dispatch maximum, and freshness lookups are chunked. Stale location cleanup is atomic so a fresh ping is not deleted by a competing cleanup job.
 
 ## 11. Payment Security
 
@@ -470,7 +555,34 @@ Security checks include:
 
 An order cannot transition from PLACED to ACCEPTED before successful payment.
 
-The provided webhook secret is evaluation-only, not suitable for a real production payment provider.
+The provided webhook secret is evaluation-only, not suitable for a real production payment provider. Forged or stale signatures are rejected. A replay cannot create a second payment.
+
+For a manual signed mock payment using Node.js (replace the order UUID):
+
+```javascript
+import { createHmac, randomUUID } from 'node:crypto';
+
+const raw = JSON.stringify({
+  id: randomUUID(),
+  type: 'payment.succeeded',
+  data: { order_id: 'ORDER_UUID', amount: 350 }
+});
+const t = Math.floor(Date.now() / 1000);
+const sig = createHmac('sha256', 'whsec_aiopen_r2_test')
+  .update(t + '.' + raw).digest('hex');
+
+const response = await fetch('http://localhost:3000/api/payments/webhook', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Signature': 't=' + t + ',v1=' + sig
+  },
+  body: raw
+});
+console.log(response.status, await response.text());
+```
+
+Save the example as an `.mjs` file and execute it with Node, or use the simulator which signs the request automatically.
 
 ## 12. Live Tracking and ETA
 
@@ -506,7 +618,18 @@ The ETA uses Haversine distance, a road-distance multiplier and an assumed avera
 
 Unknown or stale rider location returns a null ETA instead of fabricating an estimate.
 
-ETA is approximate and does not use a real-time traffic provider.
+ETA is approximate and does not use a real-time traffic provider. Tracking includes an immediate snapshot, Redis Pub/Sub-triggered updates and periodic reconciliation/heartbeats. Reconnect to obtain the latest snapshot.
+
+With route batching enabled, the ETA accounts for the remaining recommended stops. The tracking contract retains `rider_location`, `location`, `eta_minutes` and `eta_seconds`; additional fields include `eta_method`, `batch_size`, and `remaining_stops`. Customers receive their own order information, not the other customer's identity or delivery address.
+
+The rider or an administrator can retrieve the remaining route:
+
+```http
+GET /api/riders/:id/route
+Authorization: Bearer RIDER_TOKEN
+```
+
+The route response includes rider availability, active order count, recommended pickup/delivery stops, approximate segment/cumulative route information and total distance. An offline rider or unsupported route returns an explanatory reason rather than a fabricated route.
 
 ## 13. Grounded AI Support
 
@@ -556,229 +679,256 @@ Delay classifications include payment pending, restaurant preparation, dispatch 
 
 ## 14. Automated Testing
 
-### TypeScript and Unit Tests
+### TypeScript and unit tests
 
 ```bash
+npm ci
 npm run typecheck
 npm test
+npm audit --omit=dev
 ```
 
-The unit suite covers 11 scenarios, including idempotency hashing, state transitions, cancellation, webhook signatures, money validation, GPS validation, ETA and delay classification.
+The expanded unit suite contains **29 tests**: 11 core, 11 batching and 7 surge policy tests. They cover order lifecycle, idempotency, money and location validation, signed payments, ETA, delay classification, route precedence and compatibility, remaining-route calculations, and surge thresholds.
 
-### Integration Tests
+### Integration tests
 
-Use a fresh isolated PostgreSQL and Redis database. Stop the currently running local stack without deleting its volumes (if it has a custom Compose project name, use `docker compose -p <project-name> down` instead). Ensure the host-side DATABASE_URL and REDIS_URL point to the isolated local services.
+Use a fresh isolated local PostgreSQL and Redis database. Do not point these tests at deployed or production databases. Stop any API or worker connected to the test database before running the integration suite. Make sure ports 5432 and 6379 are free, or use alternate local ports and set the corresponding environment URLs.
 
 ```powershell
+# Run from the project root. Stop the correct existing Compose project first.
 docker compose down
-
 $verifyProject = "tomato-verify-$(Get-Date -Format yyyyMMddHHmmss)"
 docker compose -p $verifyProject up -d --wait postgres redis
 
-$env:LLM_PROVIDER = "none"
+$env:DATABASE_URL="postgres://tomato:tomato_local@127.0.0.1:5432/tomato"
+$env:REDIS_URL="redis://127.0.0.1:6379"
+$env:LLM_PROVIDER="none"
+$env:ENABLE_ROUTE_BATCHING="false"
+$env:ENABLE_SURGE_DISPATCH="false"
 npm run migrate
 npm run test:integration
 npm run audit
-Remove-Item Env:LLM_PROVIDER
 
 docker compose -p $verifyProject down
 ```
 
-The timestamped name gives each run independent test volumes. Deterministic mode keeps integration tests independent of external LLM quotas.
+The core integration suite covers concurrent order creation, concurrent webhook replay, concurrent offer acceptance, nearest-rider selection, stale rider cleanup, capacity and expiry races, SSE and grounded support, OpenAPI and rate limiting. Seven integration tests passed before the bonus extension; rerun the full suite when changing dispatch.
 
-The integration suite covers seven scenarios, including:
-
-- 25 concurrent idempotent order requests.
-- 12 concurrent payment replay attempts.
-- 12 concurrent offer acceptances.
-- Nearest-rider selection.
-- Rider offline detection and stale-location cleanup.
-- Capacity-one and capacity-two dispatch contention.
-- Late acceptance and reassignment.
-- Real SSE location and ETA updates.
-- AI ownership validation.
-- API documentation and rate limiting.
-
-Resume the normal local project:
-
-```bash
-docker compose up -d --build
-```
-
-### AI Verification
-
-```bash
-npm run verify:ai
-```
-
-To require genuine LLM tool selection, configure Groq or OpenAI on the running API service, then rebuild and recreate the API container. For example, using the default local Compose project:
-
-```bash
-docker compose up -d --build --force-recreate api
-```
-
-Check /health before running the verification.
-
-PowerShell:
+Run the surge integration test separately against another fresh local database, migrated with both bonus flags enabled, without other API/worker processes competing for the test orders:
 
 ```powershell
+$env:ENABLE_ROUTE_BATCHING="true"
+$env:ENABLE_SURGE_DISPATCH="true"
+npm run migrate
+node --env-file-if-exists=.env --test tests/surge.integration.test.ts
+```
+
+Use an independent database / Redis pair for the next test run; avoid test actors left online by other tests. Clear temporary environment variables afterward or use a fresh PowerShell session.
+
+### Verify route-aware batching (HTTP + SSE)
+
+Start the API and dispatch worker with both bonus flags enabled, in an otherwise idle, isolated test environment. The script creates its own actors and orders and checks real HTTP and SSE behavior:
+
+```powershell
+$env:BASE_URL="http://localhost:3000"
+npm run verify:batching
+npm run audit
+```
+
+If the test stack uses port 3001 or other mapped ports, adjust BASE_URL, DATABASE_URL and REDIS_URL accordingly.
+
+The local verification returned `passed: true`, including compatible batching, incompatible route rejection, concurrent capacity checks, repeated offer acceptance, route recommendation, customer privacy, realtime SSE and moving-rider ETA updates. Both compatible orders were delivered; remaining active orders: 0.
+
+### Verify AI support
+
+```powershell
+$env:BASE_URL="http://localhost:3000"
+npm run verify:ai
+
+# Require actual provider-selected tool calls.
 $env:REQUIRE_LLM="true"
 npm run verify:ai
 Remove-Item Env:REQUIRE_LLM
 ```
 
-The strict live-LLM check passed on 22 December 2026: all three tested order states (unpaid, paid awaiting restaurant acceptance, and preparing) returned `llm_tool_calling`, correct statuses and grounded delay classifications. The cross-customer access test also returned HTTP 403. This is a local verification result; repeat it against the deployed URL with `BASE_URL` configured.
+The strict check requires the running API's Groq/OpenAI key to be valid and funded/within quota. It passed locally and on the public baseline deployment for unpaid, paid awaiting restaurant acceptance, and preparing orders. Each returned the real status, delay classification and `llm_tool_calling`. An unauthorized cross-customer request returned HTTP 403. Fallback alone does not satisfy the strict check.
 
-### Database Integrity Audit
+### Database integrity audit
 
 ```bash
 npm run audit
 ```
 
-The audit checks assignment uniqueness, rider capacity, active and reserved counters, pending offers, assignment relationships, released capacity and payment requirements.
+The audit checks duplicate assignments and pending offers, active/reserved counters, rider capacity, assignment validity and releases, payment requirements and invalid pending offers. It checks the database named by DATABASE_URL, **not** the remote API named by BASE_URL.
 
-## 15. Load Simulator
+`npm audit --omit=dev` is a separate dependency security check. It reported zero vulnerabilities after the dependency upgrades; repeat it before submission.
 
-The simulator supports configurable concurrent workloads.
+## 15. Load Simulator and Benchmark Results
 
-PowerShell:
+The simulator defaults to 200 orders and 100 moving riders. Configure the evaluator-sized test in PowerShell:
 
 ```powershell
+$env:BASE_URL="http://localhost:3000"
 $env:SIM_ORDERS="300"
 $env:SIM_RIDERS="100"
 $env:SIM_DURATION_SECONDS="120"
-
 npm run simulate
-npm run audit
 ```
 
-Run on a fresh or idle test deployment. Old orders and riders from previous executions can interfere with results.
+Use an isolated/idle test deployment with evaluation hooks enabled. Wait at least 65 seconds after earlier simulator traffic stops so old riders become offline. The simulator creates actors, places and pays orders, marks food ready, accepts offers, sends locations and completes deliveries.
 
-### Measured local benchmark (22 December 2026)
+### Recorded 300-order / 100-rider runs
 
-The local Docker-based simulation completed the evaluation-sized workload after the runtime dependency security upgrades and before the AI provider migration.
+| Metric | Local core (22 Dec) | Render core (22 Dec) | Local bonus (23 Dec) |
+|---|---:|---:|---:|
+| Creation window | 120 s | 120 s | 120 s |
+| Created / READY / assigned / delivered | 300 / 300 / 300 / 300 | 300 / 300 / 300 / 300 | 300 / 300 / 300 / 300 |
+| Double assignments observed | 0 | 0 | 0 |
+| Capacity violations observed | 0 | 0 | 0 |
+| Maximum simultaneous active orders per rider | 2 | 2 | 2 |
+| Simulator errors | 0 | 0 | 0 |
+| P95 READY-request-to-accept | 632 ms | 6,107 ms | 696 ms |
+| Total wall time | 122 s | 125 s | 122 s |
+| Post-run database integrity violations | 0 | Not audited remotely | 0 |
 
-| Metric | Observed result |
+The public deployment also passed a 30-order / 10-rider smoke test with zero errors, zero observed duplicate assignments, zero capacity violations, and P95 928 ms.
+
+### Latest local bonus database audit
+
+| Metric | Result |
 |---|---:|
-| Requested orders | 300 |
-| Moving riders | 100 |
-| Creation window | 120 seconds |
-| Orders created / READY / assigned / delivered | 300 / 300 / 300 / 300 |
-| Maximum simultaneous active orders per rider | 2 |
-| Double assignments observed | 0 |
-| Capacity violations observed | 0 |
-| Simulator errors | 0 |
-| P95 READY-request-to-accept latency | 632 ms |
-| Total simulation wall time | 122 seconds |
-| Post-run database integrity audit violations | 0 |
-| Active assignments / pending offers after delivery | 0 / 0 |
+| Overall integrity violations | 0 |
+| Total orders | 304 |
+| Delivered orders | 302 |
+| Total riders | 101 |
+| Total assignments | 302 |
+| Active assignments | 0 |
+| Pending offers | 0 |
 
-The simulator accelerates delivery durations; these are not real-world road travel times. P95 measures the simulated interval from requesting READY status to offer acceptance, not end-to-end delivery. This benchmark is evidence for the local workload, not a claim of production certification or a result from the official evaluator.
+This audit follows the batching verification and 300-order simulator in the isolated bonus test environment. The totals include the earlier verification orders (including cancelled test orders).
 
-The same revision passed TypeScript checking, 11 unit tests, 7 integration tests and the database integrity audit. The production dependency security audit (`npm audit --omit=dev`) reported zero vulnerabilities after the dependency upgrades. Re-run tests after code changes and on the deployed environment.
+The simulator accelerates trips to exercise the assignment lifecycle and capacity release. The latency metric is the interval from simulated READY request to offer acceptance, **not** real delivery time. The comparison reflects different environments and workloads; it does not prove an isolated speed improvement from batching or surge. No claim is made that every eligible route was batched or that a specific fuel saving was achieved.
+
+These are observed development test results, not official evaluator scores, real-world delivery times or proof of continuous 50,000-order-per-day capacity.
 
 ## 16. Continuous Integration
 
-GitHub Actions automatically performs:
+GitHub Actions runs dependency installation, TypeScript checking, database migrations, unit and core integration tests, and the database integrity audit on pushes and pull requests. PostgreSQL and Redis test services are disposable.
 
-1. Dependency installation.
-2. TypeScript compilation checks.
-3. Unit tests.
-4. Database migrations.
-5. PostgreSQL and Redis integration tests.
-6. Database integrity audit.
+No private LLM key is required: deterministic support tools still use real order data. The strict live-LLM verification, separate surge integration test and HTTP batching verification should also be run before the final deployment.
 
-All integration infrastructure is isolated and disposable.
+## 17. Deployment (Render)
 
-No real Groq/OpenAI API key or production database credentials are required in CI. The deterministic fallback allows automated tests without consuming LLM provider quotas. The strict live-LLM check is a separate local or deployed verification step.
-
-## 17. Deployment
-
-The backend can be deployed on Render using native Node.js services.
-
-Recommended service architecture:
+The project uses a **single public backend URL**, with the API and asynchronous worker sharing one native Node.js web service. Docker is not required on Render.
 
 | Service | Configuration |
 |---|---|
-| Web API | npm start |
-| Background worker | npm run worker |
-| PostgreSQL | Render Postgres |
-| Redis-compatible store | Render Key Value |
+| Web service | Node.js, GitHub repository, main branch |
+| Database | Render PostgreSQL |
+| Location store and queue | Render Key Value (Redis-compatible) |
 
-Application services use:
+Use internal database and Key Value URLs from services in the same region. Configure the Key Value eviction policy as `noeviction` for queue reliability.
 
-```text
-Build command: npm ci
-```
+Web service settings:
 
-Apply database migrations against the deployed database:
+| Setting | Value |
+|---|---|
+| Build command | `npm ci` |
+| Start command | `npm run migrate && node src/combined.ts` |
+| Health check path | `/health` |
+| Node.js version | `>=22.18.0 <23.0.0` |
 
-```text
-npm run migrate
-```
+The start command runs migrations before the combined runtime. This is a Linux shell command used by Render. For Windows PowerShell 5, run the commands separately as shown in Local Installation.
 
-Use a pre-deploy migration step where supported, or execute the migration through another authorized environment connected to the deployed database.
+Configure service environment variables:
 
-Both API and worker must share DATABASE_URL and REDIS_URL. Configure the required JWT_SECRET and PAYMENT_WEBHOOK_SECRET in both services and enable evaluation hooks on the contest API. Configure the AI provider on the API service: LLM_PROVIDER=groq, GROQ_API_KEY and GROQ_MODEL=openai/gpt-oss-20b (or the equivalent OpenAI configuration). Use private hosting environment variables for credentials. The worker does not require an LLM API key. Use an isolated contest database and do not use the mock webhook secret or public evaluation hooks for production customers.
+- `NODE_VERSION` as above, `HOST=0.0.0.0` (the hosting platform supplies PORT).
+- `DATABASE_URL` and `REDIS_URL` from the deployed dependencies.
+- `JWT_SECRET`: a privately generated random secret of at least 32 characters.
+- `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` and `ENABLE_EVAL_ACTORS=true` for contest evaluation only.
+- `DISPATCH_RADIUS_KM=10`.
+- `LLM_PROVIDER=groq`, private `GROQ_API_KEY`, and validated `GROQ_MODEL` for live model tool calling.
+- `ENABLE_ROUTE_BATCHING=true` and `ENABLE_SURGE_DISPATCH=true` once the bonus revision is deployed. Other policy thresholds may use the defaults in Local Installation.
 
-The web API uses the hosting provider's PORT and binds to 0.0.0.0.
+Never commit hosting database URLs, actual JWT secrets, or LLM keys.
 
-Only the API service requires a public HTTP URL. The worker must remain running independently.
+### Public links
 
-Verify the deployed service through:
+- API: https://tomato-live-5ctd.onrender.com
+- Health: https://tomato-live-5ctd.onrender.com/health
+- Swagger UI: https://tomato-live-5ctd.onrender.com/docs
+- OpenAPI JSON: https://tomato-live-5ctd.onrender.com/docs/json
 
-```text
-https://YOUR-DEPLOYED-URL/health
-https://YOUR-DEPLOYED-URL/docs
-https://YOUR-DEPLOYED-URL/docs/json
-```
-
-To run the simulator against the deployed API:
+### Final public verification
 
 ```powershell
-$env:BASE_URL="https://YOUR-DEPLOYED-URL"
+$env:BASE_URL="https://tomato-live-5ctd.onrender.com"
+Invoke-RestMethod "$env:BASE_URL/health" -TimeoutSec 90
 
+$env:SIM_ORDERS="30"
+$env:SIM_RIDERS="10"
+$env:SIM_DURATION_SECONDS="10"
 npm run simulate
-```
 
-After the simulator, verify live AI support against the same public API if an LLM provider has been configured:
-
-```powershell
-$env:BASE_URL="https://YOUR-DEPLOYED-URL"
 $env:REQUIRE_LLM="true"
 npm run verify:ai
 Remove-Item Env:REQUIRE_LLM
-Remove-Item Env:BASE_URL
+
+# In an idle contest environment only:
+Start-Sleep -Seconds 65
+$env:ALLOW_REMOTE_BATCH_TEST="true"
+npm run verify:batching
+Remove-Item Env:ALLOW_REMOTE_BATCH_TEST
+
+Start-Sleep -Seconds 65
+$env:SIM_ORDERS="300"
+$env:SIM_RIDERS="100"
+$env:SIM_DURATION_SECONDS="120"
+npm run simulate
 ```
 
-Deployment status: public URL verification is pending. Replace the placeholder URL only after deployment and successful smoke tests.
+The public baseline health, simulator and strict AI check have passed. The bonus features must be included in the deployed commit, enabled in its environment and tested against the public URL before claiming live bonus verification. Do not run the simulator or actor-creation tests on a service handling real customer data.
+
+Free-tier hosting may cold-start after inactivity. Free database resources have retention/lifetime limits, and free Key Value storage may lose data on restart. Keep the evaluation service available through judging, check provider resource expiry, and recheck health before sharing the URL. This deployment is suitable for contest demonstration, not a production availability guarantee.
 
 ## 18. Requirements Coverage
 
-| Requirement | Implementation |
+| Requirement | Implementation / evidence |
 |---|---|
-| M1 - Auth and roles | JWT, authorization, validation, error handling |
-| M2 - Order state machine | PostgreSQL transactions and idempotency |
-| M3 - Locations | Redis GEO and freshness tracking |
-| M4 - Dispatch | BullMQ, reservation, assignment and expiration |
-| M5 - Tracking | SSE, Redis Pub/Sub and approximate ETA |
-| M6 - Payments | HMAC verification, replay protection and payment gate |
-| M7 - AI support | Groq/OpenAI tool selection, authorization, grounded responses and deterministic fallback |
-| G1 - Race tests | Automated integration tests |
-| G2 - Simulator | Configurable concurrent order and rider workload |
-| Bonus | Redis-backed rate limiting |
+| M1 — Auth and roles | JWT, ownership checks, validation and structured errors |
+| M2 — State machine and idempotency | PostgreSQL transactions, legal transitions and idempotency key |
+| M3 — Rider locations | Redis GEO, 5-second pings, 60-second offline threshold |
+| M4 — Dispatch | BullMQ worker, durable outbox, row locks, capacity and expiry |
+| M5 — Live tracking and ETA | SSE, Redis Pub/Sub, dynamic distance/route-based ETA |
+| M6 — Payment webhook | HMAC raw-body verification, replay protection, amount and payment gate |
+| M7 — AI support | Authorized tool execution, grounded responses, delay classes and fallback |
+| G1 — Dispatch race tests | Core integration suite |
+| G2 — Simulator | Configurable concurrent rider and order workload |
+| Bonus — Route batching | Compatible two-order route selection, route recommendation and per-order ETA; verified locally |
+| Bonus — Surge-aware assignment | Local demand/supply-aware search and retry policy; local implementation and tests |
+| Bonus — Rate limiting | Redis-backed limits tested in core integration suite |
 
-Multiple simultaneous active orders per rider are supported. Route-optimized batching and surge-aware dispatch are not implemented.
+### Walkthrough answers
+
+**How do you prevent double assignment?** PostgreSQL locks the order first, then the rider. Database uniqueness prevents duplicate assignments and pending offers. Reserving capacity and creating the pending offer share a transaction; accepting the offer atomically converts its reservation into an active assignment.
+
+**What happens when a rider accepts after timeout?** Acceptance checks the actual database clock after locks. A late initial acceptance is rejected with HTTP 409; the expiry job releases capacity and schedules another dispatch. A retry of an already accepted offer returns the existing assignment without consuming another slot.
+
+**How do location writes scale?** Every ping updates Redis GEO and the last-seen sorted set atomically; no PostgreSQL row is written per ping. Redis performs geo search and freshness filtering. PostgreSQL is consulted to authorize capacity and order assignment, not to store each GPS update.
+
+**Why does the queue matter?** The READY HTTP transaction commits an outbox event. A separate background worker receives dispatch work, so rider search and offer expiry do not block the status request. Retries and reconciliation make repeated or recovered jobs safe.
 
 ## 19. Engineering Limitations
 
-- Mock payment provider rather than real financial transactions.
-- Distance-based ETA instead of live traffic routing.
-- SSE reconnects provide current state, not historical event replay.
-- Production-level high availability and failure testing remain future work.
-- External model tool selection requires valid credentials and available quota for the selected Groq or OpenAI provider; the deterministic fallback remains available.
-- Local benchmark results are not production-scale guarantees. Public deployment and end-to-end verification remain pending.
-- Evaluation hooks and the mock payment secret must remain restricted to the contest environment.
+- Mock payments and refund intent are implemented, not real bank/provider settlement.
+- ETA and route recommendations are geometric approximations, without traffic, road-network routing or rider navigation enforcement.
+- Compatibility is checked at offer creation. Rider movement and changing commitments can alter the remaining recommended route; the system recomputes it instead of persisting a fixed itinerary.
+- Surge estimates are indicative local demand/supply snapshots, not an optimal fleet-wide scheduling or pricing algorithm.
+- SSE reconnects return the latest state rather than replaying historical events.
+- Live model-selected tools require valid provider credentials and quota; safe deterministic tools remain available if the provider fails.
+- Load tests demonstrate the supplied workload; high availability, sustained production throughput, and large-scale failure testing remain future work.
+- Public baseline results and local bonus results are deliberately reported separately. Reverify bonuses on the final public deployment.
+- Evaluation actor creation and the published mock payment secret are appropriate only for an isolated contest environment.
 
 ## 20. AI Assistance Disclosure
 
