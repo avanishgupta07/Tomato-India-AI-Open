@@ -16,7 +16,8 @@
     "test:integration": "node --env-file-if-exists=.env --test tests/integration.test.ts",
     "simulate": "node --env-file-if-exists=.env scripts/simulator.ts",
     "typecheck": "tsc --noEmit",
-    "audit": "node --env-file-if-exists=.env scripts/audit.ts"
+    "audit": "node --env-file-if-exists=.env scripts/audit.ts",
+    "verify:ai": "node --env-file-if-exists=.env scripts/verify-ai.ts"
   },
   "dependencies": {
     "@fastify/jwt": "^9.1.0",
