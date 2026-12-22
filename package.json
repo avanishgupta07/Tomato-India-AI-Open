@@ -12,7 +12,7 @@
     "worker": "node --env-file-if-exists=.env src/worker.ts",
     "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
     "admin": "node --env-file-if-exists=.env scripts/admin.ts",
-    "test": "node --test tests/unit.test.ts",
+    "test": "node --test tests/unit.test.ts tests/batching.test.ts",
     "test:integration": "node --env-file-if-exists=.env --test tests/integration.test.ts",
     "simulate": "node --env-file-if-exists=.env scripts/simulator.ts",
     "typecheck": "tsc --noEmit",
