@@ -102,39 +102,131 @@ export async function location(
 }
 
 // Find nearby online riders in distance order
+// Find nearby online riders in distance order
 export async function nearby(
-  p: Point
+
+  p: Point,
+
+  radiusKm: number = config.radiusKm
+
 ): Promise<string[]> {
 
+  if (
+
+    !Number.isFinite(radiusKm) ||
+
+    radiusKm <= 0
+
+  ) {
+
+    throw new Error('Invalid rider search radius');
+
+  }
+
+  // Never exceed the maximum configured radius.
+  const radius = Math.min(
+
+    radiusKm,
+
+    config.radiusKm
+
+  );
+
   const ids = await redis.call(
+
     'GEOSEARCH',
+
     geoKey,
+
     'FROMLONLAT',
+
     p.lng,
+
     p.lat,
+
     'BYRADIUS',
-    config.radiusKm,
+
+    radius,
+
     'km',
+
     'ASC'
+
   ) as string[];
 
   if (!ids.length) {
+
     return [];
+
   }
 
-  const seen = await redis.zmscore(
-    seenKey,
-    ...ids
-  );
-
   const cutoff =
-    Date.now() - config.offlineSeconds * 1000;
 
-  return ids.filter(
-    (_, index) =>
-      seen[index] !== null &&
-      Number(seen[index]) > cutoff
-  );
+    Date.now() -
+
+    config.offlineSeconds * 1000;
+
+  const onlineRiders: string[] = [];
+
+  // Bound the number of arguments in each
+  // last-seen query.
+
+  const batchSize = 500;
+
+  for (
+
+    let i = 0;
+
+    i < ids.length;
+
+    i += batchSize
+
+  ) {
+
+    const batch = ids.slice(
+
+      i,
+
+      i + batchSize
+
+    );
+
+    const seen = await redis.zmscore(
+
+      seenKey,
+
+      ...batch
+
+    );
+
+    for (
+
+      let index = 0;
+
+      index < batch.length;
+
+      index++
+
+    ) {
+
+      if (
+
+        seen[index] !== null &&
+
+        Number(seen[index]) > cutoff
+
+      ) {
+
+        onlineRiders.push(batch[index]);
+
+      }
+
+    }
+
+  }
+
+  return onlineRiders;
+
 }
 
 // Remove outdated rider locations atomically

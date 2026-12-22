@@ -4,6 +4,9 @@ import type {
   FastifyInstance,
   FastifyRequest
 } from 'fastify';
+import {
+  getSurgeDispatchPlan
+} from './surge-store.ts';
 
 import {
   transaction,
@@ -209,22 +212,49 @@ async function canBatchWithRider(
 
 
   // Dispatch only READY orders.
-  const order = (
-    await pool.query(
-      `SELECT pickup_lat, pickup_lng
-       FROM orders
-       WHERE id = $1 AND status = 'READY'`,
-      [orderId]
+ const order = (
+  await pool.query(
+    `SELECT pickup_lat,
+            pickup_lng,
+            ready_at
+     FROM orders
+     WHERE id = $1
+     AND status = 'READY'`,
+    [orderId]
+  )
+).rows[0];
+
+if (!order) return;
+
+const pickup = {
+
+  lat: order.pickup_lat,
+
+  lng: order.pickup_lng
+
+};
+
+// Demand calculations occur before acquiring
+// transactional assignment locks.
+
+const surgePlan = config.surge.enabled
+
+  ? await getSurgeDispatchPlan(
+
+      pickup,
+
+      order.ready_at
+
     )
-  ).rows[0];
 
-  if (!order) return;
+  : null;
 
-  // Redis provides riders in nearest-first order.
-  const ranked = await nearby({
-    lat: order.pickup_lat,
-    lng: order.pickup_lng
-  });
+// Preserve the original strategy when
+// surge-aware dispatch is disabled.
+
+const ranked = surgePlan?.ranked ??
+
+  await nearby(pickup);
 
   await transaction(async c => {
 
@@ -282,17 +312,105 @@ async function canBatchWithRider(
 
     // Prefer riders who have not received this order.
     // Previously offered riders can be retried later.
-    const candidates = [
-      ...ranked.filter(id => !recent.has(id)),
+   // Search the preferred radius first, then
+// expand to the maximum radius if necessary.
 
-      ...ranked.filter(id =>
-        recent.has(id) &&
-        Date.now() -
-          recent.get(id)!.getTime() > 60_000
-      )
-    ];
+async function* candidates(): AsyncGenerator<string> {
 
-    for (const riderId of candidates) {
+  const considered = new Set<string>();
+
+  // First try unoffered riders within
+  // the preferred search radius.
+
+  for (const id of ranked) {
+
+    if (
+
+      !recent.has(id) &&
+
+      !considered.has(id)
+
+    ) {
+
+      considered.add(id);
+
+      yield id;
+
+    }
+
+  }
+
+  let expanded = ranked;
+
+  // If no preferred candidate succeeds,
+  // expand without exceeding the configured
+  // maximum dispatch radius.
+
+  if (
+
+    surgePlan &&
+
+    surgePlan.decision.preferredRadiusKm <
+      config.radiusKm
+
+  ) {
+
+    expanded = await nearby(
+
+      pickup,
+
+      config.radiusKm
+
+    );
+
+    for (const id of expanded) {
+
+      if (
+
+        !recent.has(id) &&
+
+        !considered.has(id)
+
+      ) {
+
+        considered.add(id);
+
+        yield id;
+
+      }
+
+    }
+
+  }
+
+  // Previously offered riders are retried
+  // only after the original cooldown.
+
+  for (const id of expanded) {
+
+    const previous = recent.get(id);
+
+    if (
+
+      previous &&
+
+      !considered.has(id) &&
+
+      Date.now() - previous.getTime() > 60_000
+
+    ) {
+
+      considered.add(id);
+
+      yield id;
+
+    }
+
+  }
+
+}
+
+    for await (const riderId of candidates()) {
 
   // Lock the rider and read authoritative
   // capacity counters.
@@ -426,12 +544,19 @@ async function canBatchWithRider(
     }
 
     // Schedule another background dispatch attempt.
-    await event(
-      c,
-      'dispatch',
-      { orderId },
-      config.retrySeconds
-    );
+   await event(
+
+  c,
+
+  'dispatch',
+
+  { orderId },
+
+  surgePlan?.decision.retryDelaySeconds ??
+
+    config.retrySeconds
+
+);
 
   });
 }
