@@ -1,31 +1,180 @@
 import { Redis } from 'ioredis';
 import { config } from '../config.ts';
 import type { Point } from '../domain.ts';
-export const redis = new Redis(config.redisUrl,{maxRetriesPerRequest:2});
-redis.on('error', e=>console.error('Redis command error:',e.message));
-export const geoKey='tomato:riders:geo', seenKey='tomato:riders:seen';
-export const channel=(id:string)=>'tomato:track:'+id;
-export const makeSubscriber=()=>new Redis(config.redisUrl,{maxRetriesPerRequest:null});
-export async function ping(id:string,p:Point) {
- const now=Date.now(), result=await redis.multi().geoadd(geoKey,p.lng,p.lat,id).zadd(seenKey,now,id).exec();
- if(!result || result.some(([e])=>e)) throw new Error('Location update failed');
- return now;
+
+// Main Redis connection
+export const redis = new Redis(config.redisUrl, {
+  maxRetriesPerRequest: 2
+});
+
+redis.on('error', error => {
+  console.error('Redis command error:', error.message);
+});
+
+// Redis storage keys
+export const geoKey = 'tomato:riders:geo';
+export const seenKey = 'tomato:riders:seen';
+
+// Order tracking channel
+export const channel = (id: string) =>
+  'tomato:track:' + id;
+
+// Dedicated connection for realtime subscriptions
+export const makeSubscriber = () =>
+  new Redis(config.redisUrl, {
+    maxRetriesPerRequest: null
+  });
+
+// Store the latest rider location and timestamp
+export async function ping(
+  id: string,
+  p: Point
+): Promise<number> {
+
+  const now = Date.now();
+
+  const result = await redis
+    .multi()
+    .geoadd(geoKey, p.lng, p.lat, id)
+    .zadd(seenKey, now, id)
+    .exec();
+
+  if (!result || result.some(([error]) => error)) {
+    throw new Error('Location update failed');
+  }
+
+  return now;
 }
-export async function online(id:string):Promise<boolean> {
- const seen=await redis.zscore(seenKey,id);
- return seen!==null&&Date.now()-Number(seen)<config.offlineSeconds*1000;
+
+// Check whether a rider is online
+export async function online(
+  id: string
+): Promise<boolean> {
+
+  const seen = await redis.zscore(seenKey, id);
+
+  return (
+    seen !== null &&
+    Date.now() - Number(seen) <
+      config.offlineSeconds * 1000
+  );
 }
-export async function location(id:string):Promise<(Point&{timestamp:string})|null> {
- // Single atomic snapshot of latest position and last-seen.
- const r=await redis.multi().geopos(geoKey,id).zscore(seenKey,id).exec();
- if(!r||r.some(([e])=>e)) throw new Error('Cannot read location');
- const pos=(r[0][1] as [string,string][]|null)?.[0], seen=r[1][1];
- if(!pos||seen===null||Date.now()-Number(seen)>=config.offlineSeconds*1000) return null;
- return {lng:Number(pos[0]),lat:Number(pos[1]),timestamp:new Date(Number(seen)).toISOString()};
+
+// Retrieve a rider's latest valid location
+export async function location(
+  id: string
+): Promise<(Point & { timestamp: string }) | null> {
+
+  const result = await redis
+    .multi()
+    .geopos(geoKey, id)
+    .zscore(seenKey, id)
+    .exec();
+
+  if (
+    !result ||
+    result.some(([error]) => error)
+  ) {
+    throw new Error('Cannot read location');
+  }
+
+  const position = (
+    result[0][1] as [string, string][] | null
+  )?.[0];
+
+  const seen = result[1][1];
+
+  // Missing or outdated location
+  if (
+    !position ||
+    seen === null ||
+    Date.now() - Number(seen) >=
+      config.offlineSeconds * 1000
+  ) {
+    return null;
+  }
+
+  return {
+    lng: Number(position[0]),
+    lat: Number(position[1]),
+    timestamp: new Date(Number(seen)).toISOString()
+  };
 }
-export async function nearby(p:Point):Promise<string[]> {
- const ids=await redis.call('GEOSEARCH',geoKey,'FROMLONLAT',p.lng,p.lat,'BYRADIUS',config.radiusKm,'km','ASC') as string[];
- if(!ids.length) return [];
- const seen=await redis.zmscore(seenKey,...ids), cutoff=Date.now()-config.offlineSeconds*1000;
- return ids.filter((_,i)=>seen[i]!==null&&Number(seen[i])>cutoff);
+
+// Find nearby online riders in distance order
+export async function nearby(
+  p: Point
+): Promise<string[]> {
+
+  const ids = await redis.call(
+    'GEOSEARCH',
+    geoKey,
+    'FROMLONLAT',
+    p.lng,
+    p.lat,
+    'BYRADIUS',
+    config.radiusKm,
+    'km',
+    'ASC'
+  ) as string[];
+
+  if (!ids.length) {
+    return [];
+  }
+
+  const seen = await redis.zmscore(
+    seenKey,
+    ...ids
+  );
+
+  const cutoff =
+    Date.now() - config.offlineSeconds * 1000;
+
+  return ids.filter(
+    (_, index) =>
+      seen[index] !== null &&
+      Number(seen[index]) > cutoff
+  );
+}
+
+// Remove outdated rider locations atomically
+export async function pruneOffline(
+  maxAgeSeconds = 300,
+  limit = 500
+): Promise<number> {
+
+  const cutoff =
+    Date.now() - maxAgeSeconds * 1000;
+
+  const script = `
+    local ids = redis.call(
+      'ZRANGEBYSCORE',
+      KEYS[2],
+      '-inf',
+      ARGV[1],
+      'LIMIT',
+      0,
+      ARGV[2]
+    )
+
+    if #ids == 0 then
+      return 0
+    end
+
+    redis.call('ZREM', KEYS[1], unpack(ids))
+    redis.call('ZREM', KEYS[2], unpack(ids))
+
+    return #ids
+  `;
+
+  return Number(
+    await redis.eval(
+      script,
+      2,
+      geoKey,
+      seenKey,
+      cutoff,
+      limit
+    )
+  );
 }
