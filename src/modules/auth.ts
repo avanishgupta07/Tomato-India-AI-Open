@@ -94,8 +94,6 @@ export async function passwordValid(
   return actual.length === expected.length &&
     timingSafeEqual(actual, expected);
 }
-
-// Request validation schemas
 const authBody = {
   type: 'object',
   required: ['email', 'password'],
@@ -142,7 +140,6 @@ export const locationSchema = {
   additionalProperties: false
 };
 
-// Authentication and actor routes
 export async function registerAuth(app: FastifyInstance) {
 
   // Customer registration
@@ -194,7 +191,6 @@ export async function registerAuth(app: FastifyInstance) {
     }
   );
 
-  // User login
   app.post(
     '/api/auth/login',
     {
@@ -238,7 +234,6 @@ export async function registerAuth(app: FastifyInstance) {
     }
   );
 
-  // Admin actor provisioning
   app.post(
     '/api/admin/actors',
     {
@@ -296,7 +291,6 @@ export async function registerAuth(app: FastifyInstance) {
         );
       }
 
-      // Hash before opening database transaction
       const hash = await passwordHash(b.password);
 
       try {

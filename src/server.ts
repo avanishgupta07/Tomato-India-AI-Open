@@ -10,10 +10,6 @@ import { pool } from './infra/db.ts';
 import { redis } from './infra/redis.ts';
 
 
-// =====================================================
-// 1. APPLICATION STATE
-// =====================================================
-
 let runtime:
   Awaited<ReturnType<typeof buildApp>>
   | undefined;
@@ -21,9 +17,6 @@ let runtime:
 let closing = false;
 
 
-// =====================================================
-// 2. START APPLICATION
-// =====================================================
 
 async function startServer() {
 
@@ -69,17 +62,12 @@ async function startServer() {
 
 }
 
-
-// =====================================================
-// 3. GRACEFUL SHUTDOWN
-// =====================================================
-
 async function shutdown(
   reason: string,
   exitCode = 0
 ) {
 
-  // Prevent duplicate shutdown execution.
+  // Prevent duplicateee shutdown execution.
   if (closing) return;
 
   closing = true;
@@ -175,10 +163,6 @@ async function shutdown(
 
 }
 
-
-// =====================================================
-// 4. STARTUP ERROR HANDLING
-// =====================================================
 
 try {
 

@@ -22,11 +22,6 @@ import { registerRiders } from './modules/dispatch.ts';
 import { registerTracking } from './modules/tracking.ts';
 import { registerSupport } from './modules/support.ts';
 
-
-// =====================================================
-// 1. INITIALIZE FASTIFY APPLICATION
-// =====================================================
-
 export async function buildApp(logger = true) {
 
   validateConfig();
@@ -61,10 +56,6 @@ export async function buildApp(logger = true) {
 
   });
 
-
-// =====================================================
-// 2. CENTRALIZED ERROR HANDLING
-// =====================================================
 
   app.setErrorHandler((error, req, reply) => {
 
@@ -171,9 +162,6 @@ export async function buildApp(logger = true) {
   });
 
 
-// =====================================================
-// 4. OPENAPI DOCUMENTATION
-// =====================================================
 
   await app.register(swagger, {
 
@@ -379,10 +367,6 @@ export async function buildApp(logger = true) {
       }
 
 
-// =====================================================
-// 5. DOCUMENT ORDER APIs
-// =====================================================
-
       responses('/api/orders', 'post', {
 
         '200': json(
@@ -426,10 +410,6 @@ export async function buildApp(logger = true) {
 
       });
 
-
-// =====================================================
-// 6. DOCUMENT EVALUATION ACTORS
-// =====================================================
 
       responses('/api/eval/actors', 'post', {
 
@@ -489,10 +469,6 @@ export async function buildApp(logger = true) {
 
       });
 
-
-// =====================================================
-// 7. DOCUMENT RIDER OFFERS
-// =====================================================
 
       responses('/api/riders/{id}/offers', 'get', {
 
@@ -702,10 +678,6 @@ export async function buildApp(logger = true) {
       }
 
 
-// =====================================================
-// 9. DOCUMENT SSE TRACKING
-// =====================================================
-
       responses('/api/orders/{id}/track', 'get', {
 
         '200': {
@@ -729,9 +701,6 @@ export async function buildApp(logger = true) {
       });
 
 
-// =====================================================
-// 10. DOCUMENT AI SUPPORT
-// =====================================================
 
       responses('/api/support/ask', 'post', {
 
@@ -805,9 +774,6 @@ export async function buildApp(logger = true) {
   });
 
 
-// =====================================================
-// 12. REGISTER JWT AUTHENTICATION
-// =====================================================
 
   await app.register(jwt, {
 
@@ -828,9 +794,6 @@ export async function buildApp(logger = true) {
   });
 
 
-// =====================================================
-// 13. REDIS-BACKED RATE LIMITING
-// =====================================================
 
   await app.register(rateLimit, {
 
@@ -847,9 +810,6 @@ export async function buildApp(logger = true) {
   });
 
 
-// =====================================================
-// 14. ROOT ENDPOINT
-// =====================================================
 
   app.get('/', {
 
@@ -868,9 +828,6 @@ export async function buildApp(logger = true) {
   }));
 
 
-// =====================================================
-// 15. HEALTH CHECK ENDPOINT
-// =====================================================
 
   app.get('/health', {
 
@@ -927,9 +884,7 @@ export async function buildApp(logger = true) {
   });
 
 
-// =====================================================
-// 16. REGISTER ALL BUSINESS MODULES
-// =====================================================
+
 
   await registerAuth(app);
 
@@ -945,9 +900,6 @@ export async function buildApp(logger = true) {
   await registerSupport(app);
 
 
-// =====================================================
-// 17. RETURN APPLICATION INSTANCE
-// =====================================================
 
   return {
     app,
