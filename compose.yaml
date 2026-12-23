@@ -1,4 +1,3 @@
-
 services:
   postgres:
     image: postgres:16
@@ -11,20 +10,20 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      test: [ "CMD-SHELL", "pg_isready -U tomato -d tomato" ]
       interval: 2s
       timeout: 2s
       retries: 30
 
   redis:
     image: redis:7.4
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    command: [ "redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction" ]
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: [ "CMD", "redis-cli", "ping" ]
       interval: 2s
       timeout: 2s
       retries: 30
@@ -35,7 +34,7 @@ services:
     environment:
       DATABASE_URL: postgres://tomato:tomato_local@postgres:5432/tomato
       REDIS_URL: redis://redis:6379
-    command: ["node", "scripts/migrate.ts"]
+    command: [ "node", "scripts/migrate.ts" ]
     depends_on:
       postgres:
         condition: service_healthy
@@ -57,7 +56,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: [ "CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))" ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -71,7 +70,7 @@ services:
     environment:
       DATABASE_URL: postgres://tomato:tomato_local@postgres:5432/tomato
       REDIS_URL: redis://redis:6379
-    command: ["node", "src/worker.ts"]
+    command: [ "node", "src/worker.ts" ]
     depends_on:
       migrate:
         condition: service_completed_successfully
