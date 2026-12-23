@@ -76,10 +76,6 @@ async function startWorker() {
 }
 
 
-// =====================================================
-// 3. GRACEFUL SHUTDOWN
-// =====================================================
-
 async function shutdown(
   reason: string,
   exitCode = 0
@@ -111,7 +107,6 @@ async function shutdown(
 
   try {
 
-    // Stop accepting jobs and finish ongoing work.
     if (stopWorkers) {
 
       await stopWorkers();
@@ -129,8 +124,6 @@ async function shutdown(
 
   }
 
-
-  // Close PostgreSQL and Redis independently.
   const results = await Promise.allSettled([
 
     pool.end(),
@@ -179,10 +172,6 @@ async function shutdown(
 
 }
 
-
-// =====================================================
-// 4. STARTUP AND SIGNAL HANDLING
-// =====================================================
 
 try {
 

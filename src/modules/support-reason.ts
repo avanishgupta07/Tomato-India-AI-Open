@@ -58,12 +58,12 @@ export function classify(
   }
 
 
-  // Compare current time with promised delivery time.
+  // Delivery time Retjurn.
   const late =
     now > new Date(order.promised_at).getTime();
 
 
-  // Payment has not succeeded.
+  // Money not credit or failed Transation.
   if (order.payment_status !== 'PAID') {
 
     return {
@@ -75,7 +75,7 @@ export function classify(
   }
 
 
-  // Restaurant has not accepted the order.
+  // Restujrant deny order to accept.
   if (order.status === 'PLACED') {
 
     return {
@@ -88,7 +88,7 @@ export function classify(
   }
 
 
-  // Restaurant is preparing food.
+  //  Preparing food by Resturant.
   if (order.status === 'ACCEPTED') {
 
     return {
@@ -109,7 +109,7 @@ export function classify(
   }
 
 
-  // No rider assignment has been confirmed.
+  // No Rider hass been confirmed.
   if (!order.rider_id) {
 
     if (order.dispatch_reason === 'OFFER_TIMEOUT') {
@@ -157,7 +157,7 @@ export function classify(
   }
 
 
-  // Rider location has become stale.
+  // Rider location has become bugy stale like.
   if (!snapshot.rider_location) {
 
     return {
@@ -169,7 +169,7 @@ export function classify(
   }
 
 
-  // Rider assigned but food not collected.
+  //  food not collected.
   if (order.status === 'READY') {
 
     return {
@@ -181,8 +181,6 @@ export function classify(
 
   }
 
-
-  // Rider has collected the order.
   return {
 
     code: late

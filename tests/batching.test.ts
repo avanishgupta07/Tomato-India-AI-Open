@@ -38,12 +38,6 @@ const secondOrder: BatchOrder = {
     lng: 77.5946
   }
 };
-
-
-// =====================================================
-// 1. Compatible routes can be batched
-// =====================================================
-
 test('Compatible orders produce a combined route', () => {
 
   const plan = planBatch(
@@ -66,12 +60,6 @@ test('Compatible orders produce a combined route', () => {
   );
 
 });
-
-
-// =====================================================
-// 2. Pickup must happen before delivery
-// =====================================================
-
 test('Both pickups occur before either delivery', () => {
 
   const plan = planBatch(
@@ -91,12 +79,6 @@ test('Both pickups occur before either delivery', () => {
   assert.equal(plan.stops[3].kind, 'DELIVERY');
 
 });
-
-
-// =====================================================
-// 3. Reject distant pickup locations
-// =====================================================
-
 test('Distant pickup locations cannot be batched', () => {
 
   const distantOrder: BatchOrder = {
@@ -116,12 +98,6 @@ test('Distant pickup locations cannot be batched', () => {
   assert.equal(plan, null);
 
 });
-
-
-// =====================================================
-// 4. Reject opposite delivery directions
-// =====================================================
-
 test('Opposite delivery directions are incompatible', () => {
 
   const oppositeOrder: BatchOrder = {
@@ -142,12 +118,6 @@ test('Opposite delivery directions are incompatible', () => {
   assert.equal(plan, null);
 
 });
-
-
-// =====================================================
-// 5. Already picked-up orders remain eligible
-// =====================================================
-
 test('Picked-up order does not require another pickup', () => {
 
   const existingOrder: BatchOrder = {
@@ -177,12 +147,6 @@ test('Picked-up order does not require another pickup', () => {
   );
 
 });
-
-
-// =====================================================
-// 6. Prevent duplicate-order batching
-// =====================================================
-
 test('An order cannot be batched with itself', () => {
 
   assert.equal(
@@ -198,12 +162,6 @@ test('An order cannot be batched with itself', () => {
   );
 
 });
-
-
-// =====================================================
-// 7. Protect customer delivery ETA
-// =====================================================
-
 test('Additional ETA remains within configured limits', () => {
 
   const plan = planBatch(
@@ -227,12 +185,6 @@ test('Additional ETA remains within configured limits', () => {
   }
 
 });
-
-
-// =====================================================
-// 8. Reject invalid configuration
-// =====================================================
-
 test('Invalid batching configuration is rejected', () => {
 
   assert.throws(() => {

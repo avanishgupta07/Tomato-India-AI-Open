@@ -501,11 +501,6 @@ test(
 
 );
 
-
-// =====================================================
-// TEST 6 — MONEY VALIDATION
-// =====================================================
-
 test(
   'Money conversion rejects invalid amounts',
 
@@ -601,12 +596,6 @@ test(
   }
 
 );
-
-
-// =====================================================
-// TEST 8 — DISTANCE AND ETA
-// =====================================================
-
 test(
   'ETA decreases as the rider approaches the destination',
 
@@ -668,9 +657,6 @@ test(
       )!
 
     );
-
-
-    // No reliable location means no invented ETA.
     assert.equal(
 
       eta(
@@ -701,11 +687,6 @@ test(
   }
 
 );
-
-
-// =====================================================
-// TEST FIXTURES FOR AI SUPPORT
-// =====================================================
 
 const now = 1700000000000;
 
@@ -740,12 +721,6 @@ const freshLocation = {
   }
 
 };
-
-
-// =====================================================
-// TEST 9 — AI PAYMENT AND RESTAURANT CLASSIFICATION
-// =====================================================
-
 test(
   'AI classifier identifies payment and restaurant states',
 
@@ -850,12 +825,6 @@ test(
   }
 
 );
-
-
-// =====================================================
-// TEST 10 — AI DISPATCH AND RIDER CLASSIFICATION
-// =====================================================
-
 test(
   'AI classifier distinguishes dispatch, pickup and offline riders',
 
@@ -953,11 +922,6 @@ test(
   }
 
 );
-
-
-// =====================================================
-// TEST 11 — DELIVERY DELAY AND TERMINAL STATES
-// =====================================================
 
 test(
   'AI classifier distinguishes in-transit and late deliveries',
